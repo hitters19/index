@@ -52,7 +52,7 @@ function nflBets(){
     for (const play of nflPlays(g, books)){
       const gap = Math.abs(play.market === 'spread' ? g.margin - (play.side === 'home' ? -play.line : play.line) : g.total - play.line);
       out.push({ sport: 'NFL', game: `${g.away} @ ${g.home}`, time: g.kickoff, play, second: null, pick: pickText(g, play),
-        notes: [gap >= 6 && 'Big gap: check injuries', qbWarning(g) && `QB out: ${qbWarning(g)}`].filter(Boolean), timing: timing(nflPath(g, play.market, books), play.side) });
+        notes: [gap >= 6 && 'Big gap: check injuries', qbWarning(g) && `QB out: ${qbWarning(g)}`, ...(g.qbSwitch || []).map(t => `Backup QB (${t})`)].filter(Boolean), timing: timing(nflPath(g, play.market, books), play.side) });
     }
   }
   return out;

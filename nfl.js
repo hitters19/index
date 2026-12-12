@@ -168,9 +168,9 @@ function injuryHtml(g){
   const list = (team, rows) => `<h3>${team} injury report</h3>${rows.length
     ? `<table><tbody>${rows.map(([name, pos, status]) => `<tr><td>${name}</td><td>${pos}</td><td class="${status === 'Questionable' ? 'muted' : 'bad'}">${status}</td></tr>`).join('')}</tbody></table>`
     : '<p class="muted">Nobody listed yet for this week.</p>'}`;
-  return `${qbWarning(g) ? `<p class="status err">Assumed quarterback listed out or doubtful: ${qbWarning(g)}. The projection does not account for this.</p>` : ''}
+  return `${(g.qbSwitch || []).length ? `<p class="tag">Backup quarterback used: ${g.qbSwitch.join('; ')}.</p>` : ''}${qbWarning(g) ? `<p class="status err">Assumed quarterback listed out or doubtful: ${qbWarning(g)}. No backup was found, so the projection still assumes this player.</p>` : ''}
     <div class="tablewrap">${list(g.away, g.awayInjuries)}${list(g.home, g.homeInjuries)}</div>
-    <p class="help">From the official weekly report, checked ${new Date(nfl.injuriesChecked).toLocaleString()}. Late scratches may be missing. Injuries do not change the projection.</p>`;
+    <p class="help">From the official weekly report, checked ${new Date(nfl.injuriesChecked).toLocaleString()}. Late scratches may be missing. Players listed Out or Doubtful are built into the projection, weighted by how much they have played. Questionable players are not. Missing-player effect on this game: ${g.injuryMargin == null ? '—' : `${Math.abs(g.injuryMargin).toFixed(1)} pts toward ${g.injuryMargin >= 0 ? g.home : g.away}, total ${signed1(g.injuryTotal)}`}.</p>`;
 }
 
 function showGame(g){
