@@ -1147,6 +1147,25 @@ $('loadSlate').onclick=async()=>{
 const baseImport = importRows;
 importRows = rows => { baseImport(rows); try{localStorage.setItem('cbbRatings',JSON.stringify(rows));}catch(e){} if(slate.length) renderBoard(); if(oddsEvents.length) renderOdds(); };
 try{ const saved=JSON.parse(localStorage.getItem('cbbRatings')||'null'); if(saved) importRows(saved); }catch(e){}
+
+// Load ratings, today's games and odds when the page opens
+(async()=>{
+  const status=$('importStatus');
+  try{
+    status.textContent='Loading latest Bart Torvik ratings…';
+    const r=await fetch('/api/ratings'), d=await r.json();
+    if(!r.ok) throw Error(d.error||'HTTP '+r.status);
+    const q=v=>'"'+String(v).replaceAll('"','""')+'"';
+    importRows(parseCSV(['Team,AdjOE,AdjDE,AdjTempo',
+      ...d.teams.map(t=>[t.team,t.adjoe,t.adjde,t.tempo].map(q).join(','))].join('\n')));
+    status.textContent=`Loaded ${d.teamCount} teams from ${d.source}, fetched ${new Date(d.fetchedAt).toLocaleString()}.`;
+  }catch(e){
+    status.textContent='Automatic ratings load failed: '+e.message+(teams.length?' (using saved ratings)':'');
+    status.className='status err';
+  }
+  await $('loadSlate').onclick();
+  await loadOdds();
+})();
 </script>
 </body>
 </html>
