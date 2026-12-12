@@ -3,6 +3,17 @@
   "name": "cbbedge1",
   "main": "./src/index.js",
   "compatibility_date": "2026-12-11",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "cbb-edge",
+      "database_id": "6cc65c64-e060-4305-b2dc-ae4b68173a25"
+    }
+  ],
+  // UTC times. In winter: 6am Eastern for final scores; 11am, 1, 4, 6 and 8pm for lines
+  "triggers": {
+    "crons": ["0 11 * * *", "0 1,16,18,21,23 * * *"]
+  },
   "assets": {
     "directory": "./",
     "binding": "ASSETS",

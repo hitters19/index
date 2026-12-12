@@ -1,3 +1,5 @@
+import { record, results } from "./record.js";
+
 const RATINGS_URL = "https://barttorvik.com/2027_team_results.csv";
 
 function norm(s) {
@@ -120,7 +122,7 @@ async function getOdds(date, env) {
   }
 
   const cacheKey = new Request(
-    "https://cbb-edge-internal.invalid/api/odds?date=" + date
+    "https://cbb-edge-internal.invalid/api/odds?v=2&date=" + date
   );
 
   const cached = await caches.default.match(cacheKey);
@@ -130,6 +132,10 @@ async function getOdds(date, env) {
     `https://therundown.io/api/v2/sports/5/events/${date}`
   );
 
+  // Group games by US Eastern date (otherwise evening games fall on the next day)
+  const zone = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", timeZoneName: "short" })
+    .format(new Date(date + "T17:00:00Z"));
+  url.searchParams.set("offset", zone.includes("EDT") ? "240" : "300");
   url.searchParams.set("market_ids", "1,2,3");
   url.searchParams.set("affiliate_ids", "19,22,23");
   url.searchParams.set("main_line", "true");
@@ -249,12 +255,27 @@ else add();
 })();
 </script>`;
 
+const MORNING_CRON = "0 11 * * *";
+
 export default {
+ async scheduled(controller, env) {
+  await record(
+   env,
+   { loadRatings: ratings, loadOdds: date => getOdds(date, env) },
+   new Date(controller.scheduledTime),
+   controller.cron !== MORNING_CRON
+  );
+ },
+
  async fetch(request, env) {
   const url = new URL(request.url);
 
   if (url.pathname === "/api/ratings") {
     return ratings();
+  }
+
+  if (url.pathname === "/api/results") {
+    return results(env);
   }
 
   if (url.pathname === "/api/odds") {

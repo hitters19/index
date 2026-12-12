@@ -85,6 +85,7 @@ header{padding:20px}
 <button class="tab active" data-tab="board">Daily Board</button>
 <button class="tab" data-tab="data">Data & Ratings</button>
 <button class="tab" data-tab="tracker">Bet Tracker</button>
+<button class="tab" data-tab="results">Results</button>
 <button class="tab" data-tab="method">Methodology</button>
 </div>
 
@@ -197,6 +198,13 @@ header{padding:20px}
 <p class="help">Save projections with the market line captured at the time of analysis. Add closing lines and final scores later to evaluate CLV and results.</p>
 <div class="tablewrap" id="trackerTable"><div class="empty">No tracked projections yet.</div></div>
 </div>
+</div>
+</section>
+
+<section id="results">
+<div class="card">
+<h2>Model accuracy</h2>
+<div id="resultsBody" class="empty">Loading results…</div>
 </div>
 </section>
 
@@ -1166,6 +1174,31 @@ try{ const saved=JSON.parse(localStorage.getItem('cbbRatings')||'null'); if(save
   await $('loadSlate').onclick();
   await loadOdds();
 })();
+</script>
+<script>
+// Results tab: accuracy from the daily records
+async function loadResults(){
+  const box=$('resultsBody');
+  try{
+    const r=await fetch('/api/results'); if(!r.ok) throw Error('HTTP '+r.status);
+    const d=await r.json(), s=d.summary;
+    const f=v=>v===null?'—':v.toFixed(1), rec=x=>`${x.wins}-${x.losses}-${x.pushes}`;
+    const metric=(v,l)=>`<div class="metric"><b>${v}</b><span>${l}</span></div>`;
+    box.className='';
+    box.innerHTML=`<p class="help">${d.recorded} games recorded, ${s.games} finished. Last update: ${d.lastRecorded?new Date(d.lastRecorded).toLocaleString():'none yet'}.</p>
+    <div class="metrics">
+    ${metric(f(s.modelSpreadError),`Model spread error (${s.spreadGames} games)`)}
+    ${metric(f(s.marketSpreadError),'Market spread error')}
+    ${metric(f(s.modelTotalError),`Model total error (${s.totalGames} games)`)}
+    ${metric(f(s.marketTotalError),'Market total error')}
+    ${metric(rec(s.againstSpread),'Picks vs spread (W-L-P)')}
+    ${metric(rec(s.overUnder),'Picks vs total (W-L-P)')}
+    ${metric(s.averageClv===null?'—':s.averageClv.toFixed(2),'Avg line movement your way (pts)')}
+    </div>
+    <p class="help">Lower error is better. "Market" is the last line recorded before tip, which can be a couple of hours early. Picks are graded at the first line recorded. A few hundred games are needed before these mean much.</p>`;
+  }catch(e){ box.className='status err'; box.textContent='Could not load results: '+e.message; }
+}
+loadResults();
 </script>
 </body>
 </html>
