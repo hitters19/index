@@ -1,0 +1,6 @@
+.git/
+.wrangler/
+src/
+wrangler.jsonc
+.assetsignore
+README.txt
