@@ -1,5 +1,5 @@
 """Builds nfl.json: ratings from play-by-play, projections, weather and an honest backtest.
-Run by .github/workflows/nfl.yml. Data: nflverse (github.com/nflverse), weather: open-meteo.com"""
+Run by .github/workflows/nfl.yml. Data: nflverse (github.com/nflverse), weather: api.weather.gov"""
 import json, sys, time, datetime as dt, urllib.request
 from zoneinfo import ZoneInfo
 import pandas as pd, numpy as np
@@ -148,21 +148,31 @@ STADIUMS = {'ARI': (33.53, -112.26), 'ATL': (33.76, -84.40), 'BAL': (39.28, -76.
     'NYJ': (40.81, -74.07), 'PHI': (39.90, -75.17), 'PIT': (40.45, -80.02), 'SEA': (47.60, -122.33),
     'SF': (37.40, -121.97), 'TB': (27.98, -82.50), 'TEN': (36.17, -86.77), 'WAS': (38.91, -76.86)}
 
+# US National Weather Service: free, no key. Hourly forecasts reach about 6 days ahead.
+_hourly = {}
+
+def nws(url):
+    req = urllib.request.Request(url, headers={'User-Agent': 'cbb-edge (github.com/hitters19/index)', 'Accept': 'application/geo+json'})
+    return json.load(urllib.request.urlopen(req, timeout=30))['properties']
+
+def hourly(team):
+    if team not in _hourly:
+        lat, lon = STADIUMS[team]
+        for attempt in range(3):
+            try:
+                _hourly[team] = nws(nws(f'https://api.weather.gov/points/{lat},{lon}')['forecastHourly'])['periods']
+                break
+            except Exception as e:
+                print('weather failed', team, e); time.sleep(3)
+    return _hourly.get(team, [])
+
 def forecast(team, kickoff):
-    lat, lon = STADIUMS[team]
-    url = (f'https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}'
-           '&hourly=temperature_2m,wind_speed_10m,precipitation_probability&temperature_unit=fahrenheit'
-           '&wind_speed_unit=mph&timezone=America%2FNew_York&forecast_days=14')
-    for attempt in range(3):
-        try:
-            w = json.load(urllib.request.urlopen(url, timeout=30))['hourly']
-            i = w['time'].index(kickoff.strftime('%Y-%m-%dT%H:00'))
-            hours = slice(i, i + 3)
-            return {'temp': round(float(np.mean(w['temperature_2m'][hours]))), 'wind': round(float(np.mean(w['wind_speed_10m'][hours]))),
-                    'rain': max(w['precipitation_probability'][hours])}
-        except Exception as e:
-            print('weather failed', team, e); time.sleep(2)
-    return None
+    hours = [p for p in hourly(team)
+             if 0 <= (dt.datetime.fromisoformat(p['startTime']) - kickoff).total_seconds() < 3 * 3600]
+    if not hours: return None
+    wind = [max(int(n) for n in p['windSpeed'].split() if n.isdigit()) for p in hours]
+    return {'temp': round(float(np.mean([p['temperature'] for p in hours]))), 'wind': round(float(np.mean(wind))),
+            'rain': max((p.get('probabilityOfPrecipitation') or {}).get('value') or 0 for p in hours)}
 
 # ---------- upcoming games ----------
 try: old = json.load(open('nfl.json'))
