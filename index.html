@@ -439,224 +439,419 @@ updateCounts();
 /* ---------- SPORTSBOOK ODDS INTEGRATION ---------- */
 
 function eventTeams(ev){
-let arr=ev.teams||[];
-let home=arr.find(t=>t.is_home===true||t.home_away==='home'||t.homeAway==='home');
-let away=arr.find(t=>t.is_home===false||t.home_away==='away'||t.homeAway==='away');
-return {
-home:home?.name||ev.home_team||ev.homeTeam||'',
-away:away?.name||ev.away_team||ev.awayTeam||''
-};
+    const arr = ev.teams || ev.teams_normalized || [];
+
+    const home = arr.find(t =>
+        t.is_home === true ||
+        t.home_away === 'home' ||
+        t.homeAway === 'home'
+    );
+
+    const away = arr.find(t =>
+        t.is_away === true ||
+        t.home_away === 'away' ||
+        t.homeAway === 'away'
+    );
+
+    return {
+        home: home?.name || ev.home_team || ev.homeTeam || '',
+        away: away?.name || ev.away_team || ev.awayTeam || ''
+    };
 }
 
 function priceValue(p){
-if(p==null)return null;
-if(typeof p==='number')return p;
-return num(p.price??p.odds??p.value);
+    if(p == null) return null;
+    if(typeof p === 'number') return p;
+
+    const v = p.price ?? p.odds ?? p.value;
+    return num(v);
 }
 
-function lineValue(line,participant,market){
-return num(line.value??line.line??line.points??line.handicap??
-participant.line??market.line??participant.value);
+function lineValue(line){
+    return num(
+        line?.value ??
+        line?.line ??
+        line?.points ??
+        line?.handicap
+    );
 }
 
 function participantIsTeam(participant,teamName){
-return teamMatches(participant.name||participant.team_name||participant.description,teamName);
+    const name = participant.name ||
+        participant.team_name ||
+        participant.description || '';
+
+    return teamMatches(name,teamName);
 }
 
 function normalizeOddsEvent(ev){
-let names=eventTeams(ev);
-let out={
-home:names.home,away:names.away,
-date:ev.event_date||ev.date||'',
-books:{
-'19':{},'22':{},'23':{}
-}
-};
 
-let markets=ev.markets||[];
+    const names = eventTeams(ev);
 
-for(const market of markets){
-let id=String(market.market_id??market.id??'');
-let participants=market.participants||[];
+    const out = {
+        home: names.home,
+        away: names.away,
+        date: ev.event_date || ev.date || '',
+        books: {
+            '19': {},
+            '22': {},
+            '23': {}
+        },
+        marketCounts: {
+            moneyline: 0,
+            spread: 0,
+            total: 0
+        }
+    };
 
-for(const participant of participants){
-let pname=String(participant.name||participant.description||'');
-let isHome=participantIsTeam(participant,out.home);
-let isAway=participantIsTeam(participant,out.away);
-let isOver=/over/i.test(pname);
-let isUnder=/under/i.test(pname);
+    const markets = ev.markets || [];
 
-for(const line of (participant.lines||[{}])){
-let value=lineValue(line,participant,market);
-let prices=line.prices||participant.prices||{};
+    for(const market of markets){
 
-for(const [affiliate,priceObj] of Object.entries(prices)){
-if(!out.books[affiliate])continue;
-let price=priceValue(priceObj);
-if(price===null)continue;
-let book=out.books[affiliate];
+        const id = String(market.market_id ?? market.id ?? '');
+        const participants = market.participants || [];
 
-if(id==='1'){
-if(isHome)book.homeML=price;
-if(isAway)book.awayML=price;
-}
-if(id==='2'){
-if(isHome){book.homeSpread=value;book.homeSpreadPrice=price;}
-if(isAway){book.awaySpread=value;book.awaySpreadPrice=price;}
-}
-if(id==='3'){
-if(isOver){book.total=value;book.overPrice=price;}
-if(isUnder){if(book.total==null)book.total=value;book.underPrice=price;}
-}
-}
-}
-}
-}
+        for(const participant of participants){
 
-/* Some provider responses expose a flattened legacy lines object.
-   This fallback preserves compatibility if that shape is returned. */
-if(ev.lines){
-for(const [affiliate,marketsObj] of Object.entries(ev.lines)){
-if(!out.books[affiliate])continue;
-let b=out.books[affiliate];
-if(marketsObj.moneyline){
-b.homeML=num(marketsObj.moneyline.home);
-b.awayML=num(marketsObj.moneyline.away);
-}
-if(marketsObj.spread){
-b.homeSpread=num(marketsObj.spread.home);
-b.awaySpread=num(marketsObj.spread.away);
-}
-if(marketsObj.total){
-b.total=num(marketsObj.total.over??marketsObj.total.line??marketsObj.total);
-}
-}
-}
+            const pname = String(
+                participant.name ||
+                participant.description || ''
+            );
 
-return out;
+            const isHome = participantIsTeam(participant,out.home);
+            const isAway = participantIsTeam(participant,out.away);
+            const isOver = /^over$/i.test(pname);
+            const isUnder = /^under$/i.test(pname);
+
+            for(const line of (participant.lines || [])){
+
+                const value = lineValue(line);
+                const prices = line.prices || {};
+
+                for(const affiliate of ['19','22','23']){
+
+                    const priceObj = prices[affiliate];
+                    const price = priceValue(priceObj);
+
+                    if(price === null) continue;
+
+                    const book = out.books[affiliate];
+
+                    if(id === '1'){
+
+                        if(isHome){
+                            book.homeML = price;
+                            out.marketCounts.moneyline++;
+                        }
+
+                        if(isAway){
+                            book.awayML = price;
+                            out.marketCounts.moneyline++;
+                        }
+                    }
+
+                    if(id === '2' && value !== null){
+
+                        if(isHome){
+                            book.homeSpread = value;
+                            book.homeSpreadPrice = price;
+                            out.marketCounts.spread++;
+                        }
+
+                        if(isAway){
+                            book.awaySpread = value;
+                            book.awaySpreadPrice = price;
+                            out.marketCounts.spread++;
+                        }
+                    }
+
+                    if(id === '3' && value !== null){
+
+                        if(isOver){
+                            book.total = value;
+                            book.overPrice = price;
+                            out.marketCounts.total++;
+                        }
+
+                        if(isUnder){
+                            book.total = value;
+                            book.underPrice = price;
+                            out.marketCounts.total++;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    return out;
 }
 
 async function loadOdds(){
-let d=$('slateDate').value||new Date().toISOString().slice(0,10);
-$('oddsStatus').textContent='Retrieving sportsbook odds from CBB Edge server…';
-$('oddsStatus').className='status';
 
-try{
-let res=await fetch(`/api/odds?date=${encodeURIComponent(d)}`);
-let data=await res.json();
+    const d = $('slateDate').value ||
+        new Date().toISOString().slice(0,10);
 
-if(!res.ok){
-throw Error(data.error||data.message||`Odds server returned HTTP ${res.status}`);
-}
-if(data.error)throw Error(data.error);
+    $('oddsStatus').textContent =
+        'Retrieving sportsbook odds from CBB Edge server…';
 
-let raw=data.events||data.data?.events||[];
-oddsEvents=raw.map(normalizeOddsEvent);
-$('oddsStatus').textContent=`Received ${oddsEvents.length} events for ${d}. Source: TheRundown. Data points used: ${data.dataPointsUsed??'not supplied'}.`;
-$('oddsStatus').className='status ok';
+    $('oddsStatus').className = 'status';
 
-renderOdds();
-renderBoard();
+    try{
 
-}catch(err){
-$('oddsStatus').textContent='Odds request failed: '+err.message;
-$('oddsStatus').className='status err';
-$('oddsTable').innerHTML='<div class="empty">Could not load odds. Check the Worker endpoint and try again.</div>';
-}
+        const res = await fetch(
+            `/api/odds?date=${encodeURIComponent(d)}`
+        );
+
+        const data = await res.json();
+
+        if(!res.ok){
+            throw Error(
+                data.error ||
+                data.message ||
+                `Odds server returned HTTP ${res.status}`
+            );
+        }
+
+        if(data.error) throw Error(data.error);
+
+        const raw =
+            data.events ||
+            data.data?.events ||
+            [];
+
+        oddsEvents = raw.map(normalizeOddsEvent);
+
+        const spreadCount = oddsEvents.reduce(
+            (n,e)=>n+e.marketCounts.spread,0
+        );
+
+        const totalCount = oddsEvents.reduce(
+            (n,e)=>n+e.marketCounts.total,0
+        );
+
+        const mlCount = oddsEvents.reduce(
+            (n,e)=>n+e.marketCounts.moneyline,0
+        );
+
+        $('oddsStatus').textContent =
+            `Received ${oddsEvents.length} events for ${d}. ` +
+            `Moneyline entries: ${mlCount}. ` +
+            `Spread entries: ${spreadCount}. ` +
+            `Total entries: ${totalCount}. ` +
+            `Source: TheRundown.`;
+
+        $('oddsStatus').className = 'status ok';
+
+        renderOdds();
+        renderBoard();
+
+    }catch(err){
+
+        $('oddsStatus').textContent =
+            'Odds request failed: ' + err.message;
+
+        $('oddsStatus').className = 'status err';
+
+        $('oddsTable').innerHTML =
+            '<div class="empty">Could not load odds. Check the Worker endpoint and try again.</div>';
+    }
 }
 
 function formatML(v){
-if(v==null)return '—';
-return v>0?'+'+v:String(v);
+    if(v == null) return '—';
+    return v > 0 ? '+' + v : String(v);
 }
 
 function formatSpread(v,price){
-if(v==null)return '—';
-return `${v>0?'+':''}${v}${price!=null?' ('+formatML(price)+')':''}`;
+    if(v == null) return '—';
+
+    return `${v > 0 ? '+' : ''}${v}` +
+        `${price != null ? ' (' + formatML(price) + ')' : ''}`;
 }
 
 function bestMarketSpread(oe,modelMargin){
-if(!oe)return null;
-let options=Object.entries(oe.books).map(([id,b])=>{
-if(b.homeSpread==null)return null;
-return {book:BOOKS[id],line:b.homeSpread,price:b.homeSpreadPrice,edge:modelMargin+b.homeSpread};
-}).filter(Boolean);
-if(!options.length)return null;
-/* If model favors home, prefer the least negative home handicap.
-   If model favors away, prefer the most negative home handicap. */
-return modelMargin>=0?
-options.sort((a,b)=>b.line-a.line)[0]:
-options.sort((a,b)=>a.line-b.line)[0];
+
+    if(!oe) return null;
+
+    const options = Object.entries(oe.books).map(([id,b])=>{
+
+        if(b.homeSpread == null) return null;
+
+        return {
+            book: BOOKS[id],
+            line: b.homeSpread,
+            price: b.homeSpreadPrice,
+            edge: modelMargin + b.homeSpread
+        };
+
+    }).filter(Boolean);
+
+    if(!options.length) return null;
+
+    return modelMargin >= 0
+        ? options.sort((a,b)=>b.line-a.line)[0]
+        : options.sort((a,b)=>a.line-b.line)[0];
 }
 
 function bestMarketTotal(oe,modelTotal){
-if(!oe)return null;
-let options=Object.entries(oe.books).map(([id,b])=>{
-if(b.total==null)return null;
-return {book:BOOKS[id],line:b.total,edge:modelTotal-b.total};
-}).filter(Boolean);
-if(!options.length)return null;
-/* For an Over lean, the lowest total is best.
-   For an Under lean, the highest total is best. */
-return modelTotal>=options[0].line?
-options.sort((a,b)=>a.line-b.line)[0]:
-options.sort((a,b)=>b.line-a.line)[0];
+
+    if(!oe) return null;
+
+    const options = Object.entries(oe.books).map(([id,b])=>{
+
+        if(b.total == null) return null;
+
+        return {
+            book: BOOKS[id],
+            line: b.total,
+            edge: modelTotal - b.total
+        };
+
+    }).filter(Boolean);
+
+    if(!options.length) return null;
+
+    return modelTotal >= options[0].line
+        ? options.sort((a,b)=>a.line-b.line)[0]
+        : options.sort((a,b)=>b.line-a.line)[0];
 }
 
 function renderOdds(){
-if(!oddsEvents.length){
-$('oddsTable').innerHTML='<div class="empty">The odds provider returned no events for this date. Try another date or check whether games have available markets.</div>';
-return;
+
+    if(!oddsEvents.length){
+
+        $('oddsTable').innerHTML =
+            '<div class="empty">The odds provider returned no events for this date. Try another date.</div>';
+
+        return;
+    }
+
+    const rows = oddsEvents.map(oe=>{
+
+        const projection = project(
+            oe.away,
+            oe.home,
+            {hca:2.5}
+        );
+
+        const margin = projection.error
+            ? null
+            : projection.margin;
+
+        const total = projection.error
+            ? null
+            : projection.total;
+
+        const bestS = margin == null
+            ? null
+            : bestMarketSpread(oe,margin);
+
+        const bestT = total == null
+            ? null
+            : bestMarketTotal(oe,total);
+
+        function bookCells(id){
+
+            const b = oe.books[id] || {};
+
+            const spread =
+                b.homeSpread == null
+                ? '—'
+                : formatSpread(
+                    b.homeSpread,
+                    b.homeSpreadPrice
+                );
+
+            const totalText =
+                b.total == null
+                ? '—'
+                : String(b.total) +
+                  (b.overPrice != null
+                    ? ' O ' + formatML(b.overPrice)
+                    : '') +
+                  (b.underPrice != null
+                    ? ' / U ' + formatML(b.underPrice)
+                    : '');
+
+            const ml =
+                b.homeML == null && b.awayML == null
+                ? '—'
+                : `H ${formatML(b.homeML)} / A ${formatML(b.awayML)}`;
+
+            return `
+                <td>${spread}</td>
+                <td>${totalText}</td>
+                <td>${ml}</td>
+            `;
+        }
+
+        const spreadEdge = bestS ? bestS.edge : null;
+        const totalEdge = bestT ? bestT.edge : null;
+
+        return `
+        <tr>
+            <td>${oe.away} @ ${oe.home}</td>
+            <td>${margin == null ? '—' : margin.toFixed(1)}</td>
+            <td>${total == null ? '—' : total.toFixed(1)}</td>
+
+            ${bookCells('19')}
+            ${bookCells('23')}
+            ${bookCells('22')}
+
+            <td class="${spreadEdge == null ? '' : spreadEdge > 0 ? 'edge-positive' : 'edge-negative'}">
+                ${spreadEdge == null ? '—' : (spreadEdge > 0 ? '+' : '') + spreadEdge.toFixed(1)}
+            </td>
+
+            <td class="${totalEdge == null ? '' : totalEdge > 0 ? 'edge-positive' : 'edge-negative'}">
+                ${totalEdge == null ? '—' : (totalEdge > 0 ? '+' : '') + totalEdge.toFixed(1)}
+            </td>
+        </tr>
+        `;
+    }).join('');
+
+    $('oddsTable').innerHTML = `
+    <table>
+        <thead>
+            <tr>
+                <th rowspan="2">Matchup</th>
+                <th rowspan="2">Model margin</th>
+                <th rowspan="2">Model total</th>
+
+                <th colspan="3" class="bookhead">DraftKings</th>
+                <th colspan="3" class="bookhead">FanDuel</th>
+                <th colspan="3" class="bookhead">BetMGM</th>
+
+                <th rowspan="2">Best spread edge</th>
+                <th rowspan="2">Best total edge</th>
+            </tr>
+
+            <tr>
+                <th>Home spread</th>
+                <th>Total</th>
+                <th>ML H/A</th>
+
+                <th>Home spread</th>
+                <th>Total</th>
+                <th>ML H/A</th>
+
+                <th>Home spread</th>
+                <th>Total</th>
+                <th>ML H/A</th>
+            </tr>
+        </thead>
+
+        <tbody>${rows}</tbody>
+    </table>
+
+    <p class="help">
+        Spread edges are model margin plus the sportsbook home handicap.
+        Total edges are model total minus sportsbook total.
+        Positive values favor the home side or Over, respectively.
+        Prices are American odds. These are point differences, not calibrated probabilities.
+    </p>
+    `;
 }
-
-let rows=oddsEvents.map(oe=>{
-let projection=project(oe.away,oe.home,{hca:2.5});
-let margin=projection.error?null:projection.margin;
-let total=projection.error?null:projection.total;
-let bestS=margin==null?null:bestMarketSpread(oe,margin);
-let bestT=total==null?null:bestMarketTotal(oe,total);
-
-function bookCells(id){
-let b=oe.books[id]||{};
-let spread=b.homeSpread==null?'—':formatSpread(b.homeSpread,b.homeSpreadPrice);
-let totalText=b.total==null?'—':String(b.total)+(b.overPrice!=null?' O '+formatML(b.overPrice):'')+(b.underPrice!=null?' / U '+formatML(b.underPrice):'');
-let ml=b.homeML==null&&b.awayML==null?'—':`H ${formatML(b.homeML)} / A ${formatML(b.awayML)}`;
-return `<td>${spread}</td><td>${totalText}</td><td>${ml}</td>`;
-}
-
-let spreadEdge=bestS?bestS.edge:null;
-let totalEdge=bestT?bestT.edge:null;
-
-return `<tr>
-<td>${oe.away} @ ${oe.home}</td>
-<td>${margin==null?'—':margin.toFixed(1)}</td>
-<td>${total==null?'—':total.toFixed(1)}</td>
-${bookCells('19')}${bookCells('23')}${bookCells('22')}
-<td class="${spreadEdge==null?'':spreadEdge>0?'edge-positive':'edge-negative'}">${spreadEdge==null?'—':(spreadEdge>0?'+':'')+spreadEdge.toFixed(1)}</td>
-<td class="${totalEdge==null?'':totalEdge>0?'edge-positive':'edge-negative'}">${totalEdge==null?'—':(totalEdge>0?'+':'')+totalEdge.toFixed(1)}</td>
-</tr>`;
-}).join('');
-
-$('oddsTable').innerHTML=`<table>
-<thead>
-<tr>
-<th rowspan="2">Matchup</th><th rowspan="2">Model margin</th><th rowspan="2">Model total</th>
-<th colspan="3" class="bookhead">DraftKings</th>
-<th colspan="3" class="bookhead">FanDuel</th>
-<th colspan="3" class="bookhead">BetMGM</th>
-<th rowspan="2">Best spread edge</th><th rowspan="2">Best total edge</th>
-</tr>
-<tr>
-<th>Home spread</th><th>Total</th><th>ML H/A</th>
-<th>Home spread</th><th>Total</th><th>ML H/A</th>
-<th>Home spread</th><th>Total</th><th>ML H/A</th>
-</tr>
-</thead>
-<tbody>${rows}</tbody>
-</table>
-<p class="help">Spread edges are model margin plus the sportsbook home handicap. Total edges are model total minus the sportsbook total. Positive values favor the home side or Over, respectively. Prices are American odds. These are point differences, not calibrated probabilities or guaranteed betting value.</p>`;
-}
-
 /* ---------- EXISTING APP CONTROLS ---------- */
 
 $('ratingsFile').onchange=async e=>{
