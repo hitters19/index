@@ -459,13 +459,11 @@ function eventTeams(ev){
     };
 }
 
-function priceValue(p){
-    if(p == null) return null;
-    if(typeof p === 'number') return p;
-
-    const v = p.price ?? p.odds ?? p.value;
-    return num(v);
-}
+function priceValue(p) {
+  if (p == null) return null;
+  if (typeof p === 'number' || typeof p === 'string') return num(p);
+  return num(p.price ?? p.odds ?? p.value);
+}    
 
 function lineValue(line){
     return num(
