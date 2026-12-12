@@ -52,7 +52,7 @@ function nflBets(){
     for (const play of nflPlays(g, books)){
       const gap = Math.abs(play.market === 'spread' ? g.margin - (play.side === 'home' ? -play.line : play.line) : g.total - play.line);
       out.push({ sport: 'NFL', game: `${g.away} @ ${g.home}`, time: g.kickoff, play, second: null, pick: pickText(g, play),
-        notes: gap >= 6 ? ['Big gap: check injuries'] : [], timing: timing(nflPath(g, play.market, books), play.side) });
+        notes: [gap >= 6 && 'Big gap: check injuries', qbWarning(g) && `QB out: ${qbWarning(g)}`, ...(g.qbSwitch || []).map(t => `Backup QB (${t})`)].filter(Boolean), timing: timing(nflPath(g, play.market, books), play.side) });
     }
   }
   return out;
@@ -100,7 +100,7 @@ function renderBets(){
   if (!document.body.classList.contains('bets')) return;
   // strongest first; plays the second model disagrees with, or with a huge gap, are left out
   const all = [...cbbBets(), ...nflBets()];
-  const good = all.filter(b => b.second !== false && !b.notes.some(n => n.startsWith('Big gap'))).sort((a, b) => b.play.ev - a.play.ev).slice(0, 10);
+  const good = all.filter(b => b.second !== false && !b.notes.some(n => n.startsWith('Big gap') || n.startsWith('QB out'))).sort((a, b) => b.play.ev - a.play.ev).slice(0, 10);
   const stake = (parseFloat($('bankroll').value) || 0) * 0.01;
   $('betsBody').innerHTML = good.length ? `<table><thead><tr><th>#</th><th>Sport</th><th>Game</th><th>Start</th><th>Bet</th><th>Price</th><th>Book</th><th>Win chance</th><th>Est. value</th><th>Timing</th><th>Stake</th><th>Notes</th></tr></thead><tbody>${
     good.map((b, i) => `<tr><td>${i + 1}</td><td>${b.sport}</td><td>${b.game}</td><td>${when(b.time)}</td><td><b>${b.pick}</b></td><td>${formatML(b.play.price)}</td><td>${b.play.book}</td>

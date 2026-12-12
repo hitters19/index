@@ -11,7 +11,7 @@ BASE = 'https://github.com/nflverse/nflverse-data/releases/download/'
 D = sys.argv[1] + '/' if len(sys.argv) > 1 else None
 
 def src(path):
-    name = path.split('/')[-1].replace('play_by_play_', 'pbp').replace('ftn_charting_', 'ftn').replace('pbp_participation_', 'part')
+    name = path.split('/')[-1].replace('play_by_play_', 'pbp').replace('ftn_charting_', 'ftn').replace('pbp_participation_', 'part').replace('injuries_', 'inj').replace('snap_counts_', 'snap').replace('depth_charts_', 'dc')
     return D + name if D else BASE + path
 
 cols=['game_id','posteam','defteam','play_type','epa','success','wp','qb_dropback','passer_player_id','rusher_player_id','qb_scramble']
@@ -95,7 +95,39 @@ x = g.set_index('game_id')
 qbs = {i: (starter(x.home_team[i], x.home_qb_id[i], x.home_qb_name[i], x.date[i]),
            starter(x.away_team[i], x.away_qb_id[i], x.away_qb_name[i], x.date[i])) for i in F.game_id}
 F['qb_d'] = [qbs[i][0][0] - qbs[i][1][0] for i in F.game_id]
-MF = MF + ['qb_d']
+F['qb_s'] = [qbs[i][0][0] + qbs[i][1][0] for i in F.game_id]
+
+# ---------- missing players: share of recent snaps ruled Out or Doubtful (quarterbacks handled above) ----------
+seasons = range(SEASON - 3, SEASON + 1)
+snaps = pd.concat(pd.read_csv(src(f'snap_counts/snap_counts_{y}.csv'), low_memory=False,
+                  usecols=['game_id', 'team', 'player', 'position', 'offense_pct', 'defense_pct']) for y in seasons)
+snaps['date'] = snaps.game_id.map(info.date)
+snaps = {t: v for t, v in snaps.dropna(subset=['date']).groupby('team')}
+reports = []
+for y in seasons:
+    try:
+        reports.append(pd.read_csv(src(f'injuries/injuries_{y}.csv'), low_memory=False,
+                       usecols=['season', 'week', 'team', 'full_name', 'position', 'report_status']))
+    except Exception as e:
+        if y != SEASON: raise
+        print('injury report unavailable', e)
+reports = pd.concat(reports)
+ruled_out = reports[reports.report_status.isin(['Out', 'Doubtful'])].groupby(['season', 'week', 'team']).full_name.apply(set).to_dict()
+
+def missing(team, season, week, date):
+    names, s = ruled_out.get((season, week, team)), snaps.get(team)
+    if not names or s is None: return 0.0, 0.0
+    s = s[(s.date < date) & (s.date > date - pd.Timedelta(days=70)) & (s.position != 'QB')]
+    played = max(s.game_id.nunique(), 1); s = s[s.player.isin(names)]
+    return float(s.offense_pct.sum()) / played, float(s.defense_pct.sum()) / played
+
+lost = {i: (missing(x.home_team[i], x.season[i], x.week[i], x.date[i]), missing(x.away_team[i], x.season[i], x.week[i], x.date[i])) for i in F.game_id}
+F['injo_d'] = [lost[i][0][0] - lost[i][1][0] for i in F.game_id]
+F['injd_d'] = [lost[i][0][1] - lost[i][1][1] for i in F.game_id]
+F['injo_s'] = [lost[i][0][0] + lost[i][1][0] for i in F.game_id]
+F['injd_s'] = [lost[i][0][1] + lost[i][1][1] for i in F.game_id]
+MF = MF + ['qb_d', 'injo_d', 'injd_d']
+TF = TF + ['qb_s', 'injo_s', 'injd_s']
 done = F[F.margin.notna() & F.sl.notna() & F.tl.notna()]
 
 def walk(cols, target):
@@ -183,6 +215,19 @@ log = old.get('log', {})
 def kickoff_of(r):
     return dt.datetime.strptime(f'{r.gameday} {r.gametime}', '%Y-%m-%d %H:%M').replace(tzinfo=ET)
 
+try:
+    depth = pd.read_csv(src(f'depth_charts/depth_charts_{SEASON}.csv'), usecols=['dt', 'team', 'player_name', 'gsis_id', 'pos_abb', 'pos_rank'])
+    depth = depth[depth.pos_abb == 'QB']
+    depth = depth[depth.dt == depth.groupby('team').dt.transform('max')].sort_values('pos_rank')
+except Exception as e:
+    print('depth chart unavailable', e); depth = None
+
+def backup(team, unavailable):
+    if depth is None: return None
+    for q_ in depth[depth.team == team].itertuples():
+        if q_.player_name not in unavailable: return q_.gsis_id, q_.player_name
+    return None
+
 upcoming = [(r, kickoff_of(r)) for r in g[g.result.isna() & g.gametime.notna()].itertuples()]
 upcoming = [(r, k) for r, k in upcoming if NOW < k < NOW + dt.timedelta(days=9)]
 margin_model, total_model = fit(done, MF, 'margin'), fit(done, TF, 'total')
@@ -195,10 +240,29 @@ for r, k in upcoming:
     if weather:
         row['wind'], row['cold'] = max(weather['wind'] - 10, 0), max(40 - weather['temp'], 0)
     (hq, hname), (aq, aname) = qbs[r.game_id]
+    # if the assumed starter is ruled out, use the next quarterback on the depth chart
+    switched, out_flags = [], {}
+    sides = []
+    for side, team, name, q_ in [('home', r.home_team, hname, hq), ('away', r.away_team, aname, aq)]:
+        gone = ruled_out.get((r.season, r.week, team), set())
+        out_flags[side] = name in gone
+        if name in gone:
+            sub = backup(team, gone)
+            if sub:
+                switched.append(f'{team}: {sub[1]} replaces {name}')
+                q_, name = starter(team, sub[0], sub[1], x.date[r.game_id])
+                out_flags[side] = False
+        sides.append((q_, name))
+    (hq, hname), (aq, aname) = sides
+    row['qb_d'], row['qb_s'] = hq - aq, hq + aq
     item = {'id': r.game_id, 'week': int(r.week), 'date': r.gameday, 'kickoff': k.isoformat(), 'home': r.home_team, 'away': r.away_team,
             'margin': float(margin_model(row)[0]), 'total': float(total_model(row)[0]), 'neutral': r.location == 'Neutral',
             'dome': not outdoors, 'weather': weather, 'homeRest': int(r.home_rest), 'awayRest': int(r.away_rest),
-            'homeQb': hname, 'awayQb': aname, 'qbChange': float(row.qb_d.iloc[0])}
+            'homeQb': hname, 'awayQb': aname, 'qbChange': float(row.qb_d.iloc[0]),
+            'qbSwitch': switched, 'homeQbOut': out_flags['home'], 'awayQbOut': out_flags['away']}
+    healthy = row.assign(injo_d=0.0, injd_d=0.0, injo_s=0.0, injd_s=0.0)
+    item['injuryMargin'] = item['margin'] - float(margin_model(healthy)[0])
+    item['injuryTotal'] = item['total'] - float(total_model(healthy)[0])
     games.append(item)
     log[r.game_id] = {'margin': item['margin'], 'total': item['total']}  # frozen once the game starts
 
@@ -271,6 +335,22 @@ for season in (SEASON, SEASON - 1):  # coverage is usually published after a sea
     except Exception as e:
         print('coverage data unavailable', season, e)
 
-json.dump({'matchups': matchups, 'updated': NOW.isoformat(), 'season': SEASON, 'games': games, 'teams': profile, 'backtest': backtest,
+# ---------- official injury report for each upcoming game (shown and flagged, not modeled) ----------
+injury_status = None
+try:
+    inj = pd.read_csv(src(f'injuries/injuries_{SEASON}.csv'), low_memory=False,
+                      usecols=['week', 'team', 'full_name', 'position', 'report_status'])
+    inj = inj[inj.report_status.isin(['Out', 'Doubtful', 'Questionable'])]
+    order = {'Out': 0, 'Doubtful': 1, 'Questionable': 2}
+    for game in games:
+        for side in ('home', 'away'):
+            rows = inj[(inj.week == game['week']) & (inj.team == game[side])]
+            rows = rows.sort_values('report_status', key=lambda c: c.map(order))
+            game[side + 'Injuries'] = [[r.full_name, r.position, r.report_status] for r in rows.itertuples()]
+    injury_status = NOW.isoformat()
+except Exception as e:
+    print('injury report unavailable', e)
+
+json.dump({'injuriesChecked': injury_status, 'matchups': matchups, 'updated': NOW.isoformat(), 'season': SEASON, 'games': games, 'teams': profile, 'backtest': backtest,
            'live': live, 'log': log, 'dist': dist}, open('nfl.json', 'w'), separators=(',', ':'))
 print(f'{len(games)} upcoming games; backtest spread', backtest['spread'], 'total', backtest['total'])
