@@ -57,7 +57,7 @@ export function marketFor(game, events) {
     for (const market of ev.markets || []) {
       const id = String(market.market_id ?? market.id);
       for (const p of market.participants || []) {
-        const isHome = teamKey(p.name) === teamKey(home);
+        const isHome = teamKey(p.name) === teamKey(home) || teamKey(p.name).startsWith(teamKey(home) + " ");
         const isOver = /^over$/i.test(p.name || "");
         if (!(id === "2" && isHome) && !(id === "3" && isOver)) continue;
         for (const line of p.lines || []) {

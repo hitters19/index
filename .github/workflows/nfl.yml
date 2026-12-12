@@ -1,0 +1,26 @@
+name: Update NFL data
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 12,18 * * *"   # daily: morning and early afternoon Eastern
+    - cron: "17 15 * * 0"      # Sunday before kickoff
+  push:
+    branches: [main]
+    paths: ["nfl/**", ".github/workflows/nfl.yml"]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "pandas>=2,<3" "numpy>=1.26,<3"
+      - run: python nfl/build.py
+      - run: |
+          git config user.name "nfl-bot"
+          git config user.email "nfl-bot@users.noreply.github.com"
+          git add nfl.json
+          git diff --cached --quiet || (git commit -m "Update NFL data" && git pull --rebase && git push)
