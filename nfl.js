@@ -102,7 +102,7 @@ function renderBooks(games){
   });
   $('nflBooks').innerHTML = any ? `<table><thead><tr><th rowspan="2">Team</th>${names.map(n => `<th colspan="3" class="bookhead">${n}</th>`).join('')}</tr>
     <tr>${names.map(() => '<th>Spread</th><th>Total</th><th>ML</th>').join('')}</tr></thead><tbody>${rows.join('')}</tbody></table>
-    <p class="help">Green is the best of the three for that side. Odds may be up to 2 hours old.</p>`
+    <p class="help">Green is the best of the three for that side. Odds may be up to 4 hours old.</p>`
     : '<div class="empty">No sportsbook lines loaded yet.</div>';
 }
 

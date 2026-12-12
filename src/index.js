@@ -113,7 +113,7 @@ async function savedOdds(env, date) {
   return env.DB.prepare("SELECT body, fetched FROM odds_cache WHERE date = ?").bind(date).first();
 }
 
-async function getOdds(date, env, maxAge = 2 * 60 * 60 * 1000, sport = 5) {
+async function getOdds(date, env, maxAge = 4 * 60 * 60 * 1000, sport = 5) {
   const key = sport === 2 ? "nfl:" + date : date;
   if (!env.THERUNDOWN_API_KEY) {
     return Response.json(
