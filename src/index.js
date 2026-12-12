@@ -58,7 +58,7 @@ function normalize(csv) {
     const tempo = num(find(r, heads, ["adjt", "adjtempo", "adj_t", "tempo", "adjustedtempo"]));
 
     if (team && adjoe !== null && adjde !== null && tempo !== null) {
-      teams.push({ team: String(team).trim(), adjoe, adjde, tempo });
+      teams.push({ team: String(team).trim(), adjoe, adjde, tempo, conf: find(r, heads, ["conf", "conference"]) });
     }
   }
 
@@ -70,7 +70,7 @@ function normalize(csv) {
 }
 
 async function ratings() {
-  const key = new Request("https://cbb-edge-internal.invalid/api/ratings-cache");
+  const key = new Request("https://cbb-edge-internal.invalid/api/ratings-cache?v=2");
   const cached = await caches.default.match(key);
   if (cached) return cached;
 
