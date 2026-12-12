@@ -15,7 +15,9 @@ function nflMarket(game){
     for (const m of ev.markets || []){
       const id = String(m.market_id ?? m.id);
       for (const part of m.participants || []){
-        const side = id === '3' ? (/^over$/i.test(part.name) ? 'over' : /^under$/i.test(part.name) ? 'under' : null)
+        const side = id === '1' ? (isTeam(part.name, game.home) || low(part.name) === low(h.name) ? 'homeML'
+          : isTeam(part.name, game.away) || low(part.name) === low(a.name) ? 'awayML' : null)
+          : id === '3' ? (/^over$/i.test(part.name) ? 'over' : /^under$/i.test(part.name) ? 'under' : null)
           : id === '2' ? (isTeam(part.name, game.home) || low(part.name) === low(h.name) ? 'home'
           : isTeam(part.name, game.away) || low(part.name) === low(a.name) ? 'away' : null) : null;
         if (!side) continue;
@@ -23,7 +25,7 @@ function nflMarket(game){
           const value = parseFloat(line.value);
           for (const book of ['19','22','23']){
             const price = Number(line.prices?.[book]?.price);
-            if (Number.isFinite(value) && Math.abs(price) >= 100) (books[side] ||= []).push({ line: value, price, book: BOOKS[book] });
+            if ((id === '1' || Number.isFinite(value)) && Math.abs(price) >= 100) (books[side] ||= []).push({ line: value, price, book: BOOKS[book] });
           }
         }
       }
@@ -46,6 +48,7 @@ function chances(table, projected, result){
 function nflPlays(game, books){
   const b = nfl.backtest, out = {};
   for (const [side, offers] of Object.entries(books)){
+    if (side === 'homeML' || side === 'awayML') continue;   // moneylines are shown, not rated
     const market = side === 'home' || side === 'away' ? 'spread' : 'total';
     for (const o of offers){
       let c;
@@ -76,6 +79,33 @@ const fair = g => `${g.margin >= 0 ? g.home : g.away} -${Math.abs(g.margin).toFi
 const weatherText = g => g.dome ? 'Indoors' : g.weather ? `${g.weather.temp}°F, ${g.weather.wind} mph wind, ${g.weather.rain}% rain` : 'No forecast';
 const pickText = (g, play) => play.market === 'total' ? `${play.side === 'over' ? 'Over' : 'Under'} ${play.line}` : `${play.side === 'home' ? g.home : g.away} ${play.line > 0 ? '+' : ''}${play.line}`;
 
+// Each book's current prices, with the best number for each side highlighted
+function renderBooks(games){
+  const names = [BOOKS['19'], BOOKS['23'], BOOKS['22']];
+  let any = false;
+  const rows = games.flatMap(g => {
+    const books = nflMarket(g);
+    if (!Object.keys(books).length) return [];
+    any = true;
+    // Best for the bettor: most points (lowest total for Over), then the better price
+    const best = side => [...(books[side] || [])].sort((a, b) => side.endsWith('ML') ? b.price - a.price
+      : ((side === 'over' ? a.line - b.line : b.line - a.line) || b.price - a.price))[0];
+    const cell = (side, book) => {
+      const o = (books[side] || []).find(x => x.book === book), top = best(side);
+      if (!o) return '—';
+      const text = side.endsWith('ML') ? formatML(o.price)
+        : `${side === 'over' ? 'O ' : side === 'under' ? 'U ' : o.line > 0 ? '+' : ''}${o.line} (${formatML(o.price)})`;
+      return o.price === top.price && o.line === top.line ? `<span class="best">${text}</span>` : text;
+    };
+    return [['away', g.away, 'over', 'awayML'], ['home', g.home, 'under', 'homeML']].map(([side, team, ou, ml], i) =>
+      `<tr><td>${i ? '@ ' : ''}<b>${team}</b></td>${names.map(n => `<td>${cell(side, n)}</td><td>${cell(ou, n)}</td><td>${cell(ml, n)}</td>`).join('')}</tr>`);
+  });
+  $('nflBooks').innerHTML = any ? `<table><thead><tr><th rowspan="2">Team</th>${names.map(n => `<th colspan="3" class="bookhead">${n}</th>`).join('')}</tr>
+    <tr>${names.map(() => '<th>Spread</th><th>Total</th><th>ML</th>').join('')}</tr></thead><tbody>${rows.join('')}</tbody></table>
+    <p class="help">Green is the best of the three for that side. Odds may be up to 2 hours old.</p>`
+    : '<div class="empty">No sportsbook lines loaded yet.</div>';
+}
+
 function renderNfl(){
   const upcoming = nfl.games.filter(g => new Date(g.kickoff) > new Date());
   const plays = [], rows = [];
@@ -96,6 +126,7 @@ function renderNfl(){
       <td>${((g.total - g.margin) / 2).toFixed(1)}–${((g.total + g.margin) / 2).toFixed(1)}</td><td>${fair(g)}</td>${cell('spread')}
       <td>${g.total.toFixed(1)}</td>${cell('total')}<td>${weatherText(g)}</td></tr>`);
   }
+  renderBooks(upcoming);
   plays.sort((a, b) => b.play.ev - a.play.ev);
   $('nflBoard').innerHTML = rows.length ? `<table><thead><tr><th>Matchup</th><th>Kickoff (your time)</th><th>Score (away–home)</th><th>Model spread</th>
     <th>Home spread</th><th>Lean and timing</th><th>Model total</th><th>Total</th><th>Lean and timing</th><th>Weather</th></tr></thead><tbody>${rows.join('')}</tbody></table>`
@@ -159,6 +190,7 @@ document.querySelector('main .tabs').insertAdjacentHTML('beforebegin', '<div cla
 document.querySelector('main').insertAdjacentHTML('beforeend', `<div id="nfl">
   <div class="status" id="nflStatus"></div>
   <div class="card"><h2>Best NFL plays</h2><div class="tablewrap" id="nflPlays"></div></div>
+  <div class="card"><h2>Sportsbook lines</h2><div class="tablewrap" id="nflBooks"></div></div>
   <div class="card"><h2>NFL board</h2><div class="tablewrap" id="nflBoard"></div></div>
   <div class="card" id="nflDetail" style="display:none"></div>
   <div class="card"><h2>How accurate is this model?</h2><div id="nflAccuracy"></div></div></div>`);
