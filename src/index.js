@@ -1,5 +1,4 @@
 const RATINGS_URL = "https://barttorvik.com/2027_team_results.csv";
-const CACHE_KEY = new Request("https://cbb-edge-internal.invalid/api/ratings-cache");
 
 function norm(s) {
   return String(s ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -62,19 +61,18 @@ function normalize(csv) {
   }
 
   if (!teams.length) {
-    throw Error("Could not identify team, AdjOE, AdjDE and tempo columns in Torvik CSV.");
+    throw Error("Could not identify team, AdjOE, AdjDE and tempo columns.");
   }
 
   return teams;
 }
 
 async function ratings() {
-  const cached = await caches.default.match(CACHE_KEY);
+  const key = new Request("https://cbb-edge-internal.invalid/api/ratings-cache");
+  const cached = await caches.default.match(key);
   if (cached) return cached;
 
-  const upstream = await fetch(RATINGS_URL, {
-    headers: { "Accept": "text/csv,*/*" }
-  });
+  const upstream = await fetch(RATINGS_URL);
 
   if (!upstream.ok) {
     return Response.json(
@@ -100,9 +98,100 @@ async function ratings() {
     headers: { "Cache-Control": "public, max-age=21600" }
   });
 
-  await caches.default.put(CACHE_KEY, response.clone());
+  await caches.default.put(key, response.clone());
   return response;
 }
+
+// NEW: THE RUNDOWN ODDS INTEGRATION
+
+async function getOdds(date, env) {
+  if (!env.THERUNDOWN_API_KEY) {
+    return Response.json(
+      { error: "TheRundown API key is missing from Cloudflare secrets." },
+      { status: 500 }
+    );
+  }
+
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return Response.json(
+      { error: "Invalid date. Use YYYY-MM-DD." },
+      { status: 400 }
+    );
+  }
+
+  const cacheKey = new Request(
+    "https://cbb-edge-internal.invalid/api/odds?date=" + date
+  );
+
+  const cached = await caches.default.match(cacheKey);
+  if (cached) return cached;
+
+  const url = new URL(
+    `https://therundown.io/api/v2/sports/5/events/${date}`
+  );
+
+  url.searchParams.set("market_ids", "1,2,3");
+  url.searchParams.set("affiliate_ids", "19,22,23");
+  url.searchParams.set("main_line", "true");
+  url.searchParams.set("hide_closed", "true");
+
+  let upstream;
+
+  try {
+    upstream = await fetch(url.toString(), {
+      headers: {
+        "X-TheRundown-Key": env.THERUNDOWN_API_KEY,
+        "Accept": "application/json"
+      }
+    });
+  } catch (e) {
+    return Response.json(
+      { error: "Could not connect to TheRundown: " + e.message },
+      { status: 502 }
+    );
+  }
+
+  if (!upstream.ok) {
+    const detail = await upstream.text();
+
+    return Response.json({
+      error: "TheRundown returned HTTP " + upstream.status,
+      detail: detail.slice(0, 500)
+    }, { status: 502 });
+  }
+
+  let data;
+
+  try {
+    data = await upstream.json();
+  } catch {
+    return Response.json(
+      { error: "TheRundown returned invalid JSON." },
+      { status: 502 }
+    );
+  }
+
+  const response = Response.json({
+    source: "TheRundown",
+    sport: "NCAA Men's Basketball",
+    sportId: 5,
+    date,
+    fetchedAt: new Date().toISOString(),
+    dataPointsUsed: upstream.headers.get("X-Datapoints"),
+    dataPointsRemaining: upstream.headers.get("X-Datapoints-Remaining"),
+    events: data.events || []
+  }, {
+    headers: {
+      "Cache-Control": "public, max-age=180"
+    }
+  });
+
+  await caches.default.put(cacheKey, response.clone());
+
+  return response;
+}
+
+// WEBSITE BUTTON INJECTION
 
 const injected = `<script>
 (()=>{
@@ -120,13 +209,12 @@ function add(){
  const s=document.createElement("div");
  s.id="autoTorvikStatus";
  s.className="status";
- s.textContent="Retrieve current-season ratings through the CBB Edge backend.";
+ s.textContent="Retrieve current-season ratings.";
 
  card.append(b,s);
 
  b.onclick=async()=>{
  b.disabled=true;
- s.className="status";
  s.textContent="Fetching ratings…";
 
  try{
@@ -141,14 +229,11 @@ function add(){
  ].join("\\n");
 
  if(typeof importRows!=="function"||typeof parseCSV!=="function")
- throw Error("Dashboard import functions unavailable; refresh and retry.");
+ throw Error("Dashboard import functions unavailable.");
 
  importRows(parseCSV(csv));
  s.className="status ok";
- s.textContent="Loaded "+d.teamCount+" teams from "+d.source+
- " (season "+d.season+"). Retrieved "+
- new Date(d.fetchedAt).toLocaleString()+". Cached up to 6 hours.";
-
+ s.textContent="Loaded "+d.teamCount+" teams from "+d.source+".";
  }catch(e){
  s.className="status err";
  s.textContent=e.message;
@@ -168,11 +253,20 @@ export default {
  async fetch(request, env) {
   const url = new URL(request.url);
 
-  if (url.pathname === "/api/ratings") return ratings();
+  if (url.pathname === "/api/ratings") {
+    return ratings();
+  }
+
+  if (url.pathname === "/api/odds") {
+    return getOdds(url.searchParams.get("date") || "", env);
+  }
 
   const asset = await env.ASSETS.fetch(request);
 
-  if (url.pathname !== "/" && url.pathname !== "/index.html") return asset;
+  if (url.pathname !== "/" && url.pathname !== "/index.html") {
+    return asset;
+  }
+
   if (!asset.ok) return asset;
 
   return new HTMLRewriter()
