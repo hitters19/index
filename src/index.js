@@ -106,7 +106,13 @@ async function ratings() {
 
 // NEW: THE RUNDOWN ODDS INTEGRATION
 
-async function getOdds(date, env) {
+// Odds are saved in D1 so page visits do not use up the TheRundown allowance
+async function savedOdds(env, date) {
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS odds_cache (date TEXT PRIMARY KEY, body TEXT, fetched INTEGER)").run();
+  return env.DB.prepare("SELECT body, fetched FROM odds_cache WHERE date = ?").bind(date).first();
+}
+
+async function getOdds(date, env, maxAge = 2 * 60 * 60 * 1000) {
   if (!env.THERUNDOWN_API_KEY) {
     return Response.json(
       { error: "TheRundown API key is missing from Cloudflare secrets." },
@@ -121,12 +127,14 @@ async function getOdds(date, env) {
     );
   }
 
-  const cacheKey = new Request(
-    "https://cbb-edge-internal.invalid/api/odds?v=2&date=" + date
-  );
-
-  const cached = await caches.default.match(cacheKey);
-  if (cached) return cached;
+  const saved = await savedOdds(env, date);
+  if (saved && Date.now() - saved.fetched < maxAge) {
+    return Response.json(JSON.parse(saved.body));
+  }
+  // If TheRundown fails, show the last saved odds rather than nothing
+  const fallback = error => saved
+    ? Response.json({ ...JSON.parse(saved.body), stale: true })
+    : Response.json(error, { status: 502 });
 
   const url = new URL(
     `https://therundown.io/api/v2/sports/5/events/${date}`
@@ -151,19 +159,12 @@ async function getOdds(date, env) {
       }
     });
   } catch (e) {
-    return Response.json(
-      { error: "Could not connect to TheRundown: " + e.message },
-      { status: 502 }
-    );
+    return fallback({ error: "Could not connect to TheRundown: " + e.message });
   }
 
   if (!upstream.ok) {
-    const detail = await upstream.text();
-
-    return Response.json({
-      error: "TheRundown returned HTTP " + upstream.status,
-      detail: detail.slice(0, 500)
-    }, { status: 502 });
+    const detail = (await upstream.text()).slice(0, 200);
+    return fallback({ error: "TheRundown returned HTTP " + upstream.status + ": " + detail });
   }
 
   let data;
@@ -177,7 +178,7 @@ async function getOdds(date, env) {
     );
   }
 
-  const response = Response.json({
+  const body = {
     source: "TheRundown",
     sport: "NCAA Men's Basketball",
     sportId: 5,
@@ -186,15 +187,16 @@ async function getOdds(date, env) {
     dataPointsUsed: upstream.headers.get("X-Datapoints"),
     dataPointsRemaining: upstream.headers.get("X-Datapoints-Remaining"),
     events: data.events || []
-  }, {
-    headers: {
-      "Cache-Control": "public, max-age=180"
-    }
-  });
+  };
 
-  await caches.default.put(cacheKey, response.clone());
+  try {
+    await env.DB.prepare("INSERT OR REPLACE INTO odds_cache (date, body, fetched) VALUES (?, ?, ?)")
+      .bind(date, JSON.stringify(body), Date.now()).run();
+  } catch (e) {
+    console.error("Could not save odds: " + e.message);
+  }
 
-  return response;
+  return Response.json(body);
 }
 
 // WEBSITE BUTTON INJECTION
@@ -261,7 +263,7 @@ export default {
  async scheduled(controller, env) {
   await record(
    env,
-   { loadRatings: ratings, loadOdds: date => getOdds(date, env) },
+   { loadRatings: ratings, loadOdds: date => getOdds(date, env, 30 * 60 * 1000) },
    new Date(controller.scheduledTime),
    controller.cron !== MORNING_CRON
   );
