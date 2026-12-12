@@ -1,5 +1,7 @@
 // Records projections, lines and final scores in D1 so accuracy can be measured.
 // NOTE: project() and teamKey() mirror index.html. Change both when the model changes.
+import { adjust } from "./four.js";
+
 const MODEL = "v1";
 const HCA = 2.5;
 
@@ -100,7 +102,7 @@ export async function setup(db) {
     open_spread REAL, open_total REAL, open_margin REAL, open_proj_total REAL,
     close_spread REAL, close_total REAL,
     home_score INTEGER, away_score INTEGER, updated_at TEXT)`).run();
-  for (const col of ["venue TEXT", "home_conf TEXT", "away_conf TEXT", "home_rest INTEGER", "away_rest INTEGER"]) {
+  for (const col of ["venue TEXT", "home_conf TEXT", "away_conf TEXT", "home_rest INTEGER", "away_rest INTEGER", "adj_margin REAL", "adj_total REAL"]) {
     try { await db.prepare("ALTER TABLE games ADD COLUMN " + col).run(); }
     catch (e) { if (!/duplicate column/i.test(e.message)) throw e; }
   }
@@ -172,6 +174,12 @@ export async function record(env, { loadRatings, loadOdds }, now = new Date(), w
   };
   const extra = env.DB.prepare("UPDATE games SET venue = ?, home_conf = ?, away_conf = ?, home_rest = ?, away_rest = ? WHERE id = ?");
 
+  let four = null;
+  try {
+    const res4 = await env.ASSETS.fetch("https://assets.local/cbb.json");
+    if (res4.ok) four = await res4.json();
+  } catch (e) { console.error("Four factors unavailable: " + e.message); }
+
   const batch = [];
   for (const g of upcoming) {
     const h = byKey.get(teamKey(g.home)), a = byKey.get(teamKey(g.away));
@@ -185,6 +193,9 @@ export async function record(env, { loadRatings, loadOdds }, now = new Date(), w
       .prepare("INSERT OR IGNORE INTO line_history (id, ts, spread, total) VALUES (?, ?, ?, ?)")
       .bind(g.id, now.toISOString(), m.spread, m.total));
     batch.push(extra.bind(g.venue, h.conf ?? null, a.conf ?? null, rest(g.home), rest(g.away), g.id));
+    const d = four && adjust(four, g.home, g.away, g.neutral);
+    if (d) batch.push(env.DB.prepare("UPDATE games SET adj_margin = ?, adj_total = ? WHERE id = ?")
+      .bind(p.margin + d.margin, p.total + d.total, g.id));
   }
   if (batch.length) await env.DB.batch(batch);
 }
@@ -224,7 +235,15 @@ export function summarize(rows) {
     totalGames: total.length,
     modelTotalError: mean(total.map(r => Math.abs(r.proj_total - points(r)))),
     marketTotalError: mean(total.map(r => Math.abs(r.close_total - points(r)))),
-    againstSpread: ats, overUnder: ou, averageClv: mean(clv)
+    againstSpread: ats, overUnder: ou, averageClv: mean(clv),
+    fourFactors: (() => {   // same games for both versions
+      const x = done.filter(r => r.adj_margin != null);
+      return {
+        games: x.length,
+        currentSpread: mean(x.map(r => Math.abs(r.proj_margin - margin(r)))), adjustedSpread: mean(x.map(r => Math.abs(r.adj_margin - margin(r)))),
+        currentTotal: mean(x.map(r => Math.abs(r.proj_total - points(r)))), adjustedTotal: mean(x.map(r => Math.abs(r.adj_total - points(r))))
+      };
+    })()
   };
 }
 

@@ -11,7 +11,8 @@ BASE = 'https://github.com/nflverse/nflverse-data/releases/download/'
 D = sys.argv[1] + '/' if len(sys.argv) > 1 else None
 
 def src(path):
-    return D + path.split('/')[-1].replace('play_by_play_', 'pbp') if D else BASE + path
+    name = path.split('/')[-1].replace('play_by_play_', 'pbp').replace('ftn_charting_', 'ftn').replace('pbp_participation_', 'part')
+    return D + name if D else BASE + path
 
 cols=['game_id','posteam','defteam','play_type','epa','success','wp','qb_dropback','passer_player_id','rusher_player_id','qb_scramble']
 p=pd.concat(pd.read_csv(src(f'pbp/play_by_play_{y}.csv.gz'),usecols=cols,low_memory=False) for y in range(SEASON-4,SEASON+1))
@@ -219,6 +220,57 @@ dfn = opp.groupby('posteam')[['pass', 'rush', 'succ', 'pts']].mean()
 profile = {t: {'off': {k: round(float(v), 3) for k, v in off.loc[t].items()},
                'def': {k: round(float(v), 3) for k, v in dfn.loc[t].items()}} for t in off.index}
 
-json.dump({'updated': NOW.isoformat(), 'season': SEASON, 'games': games, 'teams': profile, 'backtest': backtest,
+# ---------- matchup detail: shown on the page, not used in projections (testing found no gain) ----------
+def season_plays(season):
+    d = pd.read_csv(src(f'pbp/play_by_play_{season}.csv.gz'), low_memory=False,
+                    usecols=['game_id', 'play_id', 'posteam', 'defteam', 'play_type', 'qb_dropback', 'epa', 'wp'])
+    return d[d.play_type.isin(['pass', 'run']) & d.epa.notna() & d.posteam.notna() & d.wp.between(.05, .95)]
+
+def ranked(series, best_is_high):
+    r = series.rank(ascending=not best_is_high, method='min')
+    return {t: [round(float(series[t]), 3), int(r[t])] for t in series.index}
+
+def split_by(d, flag, side):
+    """EPA per dropback when the flag is true / false, and how often it is true."""
+    out = {}
+    for t, x in d.dropna(subset=[flag]).groupby(side):
+        yes, no = x[x[flag] == 1].epa, x[x[flag] == 0].epa
+        out[t] = {'rate': round(float(x[flag].mean()), 3), 'yes': round(float(yes.mean()), 3) if len(yes) >= 20 else None,
+                  'no': round(float(no.mean()), 3) if len(no) >= 20 else None}
+    return out
+
+matchups = {'ranks': {}, 'blitz': None, 'coverage': None}
+cur = season_plays(SEASON)
+db_, run = cur[cur.qb_dropback == 1], cur[cur.qb_dropback == 0]
+for key, frame in [('pass', db_), ('rush', run)]:
+    matchups['ranks']['off_' + key] = ranked(frame.groupby('posteam').epa.mean(), True)
+    matchups['ranks']['def_' + key] = ranked(frame.groupby('defteam').epa.mean(), False)
+
+try:  # blitzes: this season (FTN charting via nflverse)
+    b = pd.read_csv(src(f'ftn_charting/ftn_charting_{SEASON}.csv'), usecols=['nflverse_game_id', 'nflverse_play_id', 'n_blitzers'])
+    b = db_.merge(b.rename(columns={'nflverse_game_id': 'game_id', 'nflverse_play_id': 'play_id'}), on=['game_id', 'play_id'])
+    b['blitz'] = (b.n_blitzers > 0).astype(float)
+    matchups['blitz'] = {'season': SEASON, 'offense': split_by(b, 'blitz', 'posteam'), 'defense': split_by(b, 'blitz', 'defteam')}
+except Exception as e:
+    print('blitz data unavailable', e)
+
+for season in (SEASON, SEASON - 1):  # coverage is usually published after a season ends
+    try:
+        c = pd.read_csv(src(f'pbp_participation/pbp_participation_{season}.csv'), low_memory=False,
+                        usecols=['nflverse_game_id', 'play_id', 'defense_man_zone_type', 'defense_coverage_type'])
+        c = (db_ if season == SEASON else season_plays(season).query('qb_dropback == 1')).merge(
+            c.rename(columns={'nflverse_game_id': 'game_id'}), on=['game_id', 'play_id'])
+        c['man'] = c.defense_man_zone_type.map({'MAN_COVERAGE': 1.0, 'ZONE_COVERAGE': 0.0})
+        c = c.dropna(subset=['man'])
+        calls = {t: x.defense_coverage_type.value_counts(normalize=True).head(4).round(3).to_dict() for t, x in c.groupby('defteam')}
+        versus = {t: {k: round(float(v.epa.mean()), 3) for k, v in x.groupby('defense_coverage_type') if len(v) >= 20}
+                  for t, x in c.groupby('posteam')}
+        matchups['coverage'] = {'season': season, 'offense': split_by(c, 'man', 'posteam'), 'defense': split_by(c, 'man', 'defteam'),
+                                'calls': calls, 'versus': versus}
+        break
+    except Exception as e:
+        print('coverage data unavailable', season, e)
+
+json.dump({'matchups': matchups, 'updated': NOW.isoformat(), 'season': SEASON, 'games': games, 'teams': profile, 'backtest': backtest,
            'live': live, 'log': log, 'dist': dist}, open('nfl.json', 'w'), separators=(',', ':'))
 print(f'{len(games)} upcoming games; backtest spread', backtest['spread'], 'total', backtest['total'])

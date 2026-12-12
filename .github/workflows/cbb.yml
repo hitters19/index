@@ -1,0 +1,25 @@
+name: Update college four factors
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "43 11 * * *"   # daily, early morning Eastern
+  push:
+    branches: [main]
+    paths: ["cbb/**", ".github/workflows/cbb.yml"]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "pandas>=2,<3" "numpy>=1.26,<3"
+      - run: python cbb/build.py
+      - run: |
+          git config user.name "cbb-bot"
+          git config user.email "cbb-bot@users.noreply.github.com"
+          git add cbb.json
+          git diff --cached --quiet || (git commit -m "Update college four factors" && git pull --rebase && git push)
