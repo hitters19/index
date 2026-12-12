@@ -1,4 +1,5 @@
 import { record, results } from "./record.js";
+import { recordNfl, nflLines } from "./nfl-lines.js";
 
 const RATINGS_URL = "https://barttorvik.com/2027_team_results.csv";
 
@@ -112,7 +113,8 @@ async function savedOdds(env, date) {
   return env.DB.prepare("SELECT body, fetched FROM odds_cache WHERE date = ?").bind(date).first();
 }
 
-async function getOdds(date, env, maxAge = 2 * 60 * 60 * 1000) {
+async function getOdds(date, env, maxAge = 2 * 60 * 60 * 1000, sport = 5) {
+  const key = sport === 2 ? "nfl:" + date : date;
   if (!env.THERUNDOWN_API_KEY) {
     return Response.json(
       { error: "TheRundown API key is missing from Cloudflare secrets." },
@@ -127,7 +129,7 @@ async function getOdds(date, env, maxAge = 2 * 60 * 60 * 1000) {
     );
   }
 
-  const saved = await savedOdds(env, date);
+  const saved = await savedOdds(env, key);
   if (saved && Date.now() - saved.fetched < maxAge) {
     return Response.json(JSON.parse(saved.body));
   }
@@ -137,7 +139,7 @@ async function getOdds(date, env, maxAge = 2 * 60 * 60 * 1000) {
     : Response.json(error, { status: 502 });
 
   const url = new URL(
-    `https://therundown.io/api/v2/sports/5/events/${date}`
+    `https://therundown.io/api/v2/sports/${sport}/events/${date}`
   );
 
   // Group games by US Eastern date (otherwise evening games fall on the next day)
@@ -180,8 +182,8 @@ async function getOdds(date, env, maxAge = 2 * 60 * 60 * 1000) {
 
   const body = {
     source: "TheRundown",
-    sport: "NCAA Men's Basketball",
-    sportId: 5,
+    sport: sport === 2 ? "NFL" : "NCAA Men's Basketball",
+    sportId: sport,
     date,
     fetchedAt: new Date().toISOString(),
     dataPointsUsed: upstream.headers.get("X-Datapoints"),
@@ -191,7 +193,7 @@ async function getOdds(date, env, maxAge = 2 * 60 * 60 * 1000) {
 
   try {
     await env.DB.prepare("INSERT OR REPLACE INTO odds_cache (date, body, fetched) VALUES (?, ?, ?)")
-      .bind(date, JSON.stringify(body), Date.now()).run();
+      .bind(key, JSON.stringify(body), Date.now()).run();
   } catch (e) {
     console.error("Could not save odds: " + e.message);
   }
@@ -261,6 +263,14 @@ const MORNING_CRON = "0 11 * * *";
 
 export default {
  async scheduled(controller, env) {
+  // NFL lines twice a day, to spare the odds allowance. A failure here must not stop college records.
+  if ([16, 23].includes(new Date(controller.scheduledTime).getUTCHours())) {
+   try {
+    await recordNfl(env, date => getOdds(date, env, 30 * 60 * 1000, 2), new Date(controller.scheduledTime));
+   } catch (e) {
+    console.error("NFL lines failed: " + e.message);
+   }
+  }
   await record(
    env,
    { loadRatings: ratings, loadOdds: date => getOdds(date, env, 30 * 60 * 1000) },
@@ -280,8 +290,13 @@ export default {
     return results(env);
   }
 
+  if (url.pathname === "/api/nfl-lines") {
+    return nflLines(env);
+  }
+
   if (url.pathname === "/api/odds") {
-    return getOdds(url.searchParams.get("date") || "", env);
+    return getOdds(url.searchParams.get("date") || "", env, undefined,
+      url.searchParams.get("sport") === "nfl" ? 2 : 5);
   }
 
   const asset = await env.ASSETS.fetch(request);
