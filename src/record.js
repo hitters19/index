@@ -105,6 +105,7 @@ export async function setup(db) {
     catch (e) { if (!/duplicate column/i.test(e.message)) throw e; }
   }
   await db.prepare("CREATE TABLE IF NOT EXISTS played (team TEXT, date TEXT, PRIMARY KEY (team, date))").run();
+  await db.prepare("CREATE TABLE IF NOT EXISTS line_history (id TEXT, ts TEXT, spread REAL, total REAL, PRIMARY KEY (id, ts))").run();
   await db.prepare("CREATE TABLE IF NOT EXISTS ratings (date TEXT PRIMARY KEY, teams TEXT)").run();
 }
 
@@ -180,6 +181,9 @@ export async function record(env, { loadRatings, loadOdds }, now = new Date(), w
       m.spread, m.total,
       m.spread === null ? null : p.margin, m.total === null ? null : p.total,
       now.toISOString()));
+    if (m.spread !== null || m.total !== null) batch.push(env.DB
+      .prepare("INSERT OR IGNORE INTO line_history (id, ts, spread, total) VALUES (?, ?, ?, ?)")
+      .bind(g.id, now.toISOString(), m.spread, m.total));
     batch.push(extra.bind(g.venue, h.conf ?? null, a.conf ?? null, rest(g.home), rest(g.away), g.id));
   }
   if (batch.length) await env.DB.batch(batch);
@@ -274,10 +278,36 @@ export function breakdown(rows) {
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
+// Once a line has moved half a point, how often did it keep going the same way?
+export function trends(history) {
+  const count = { continued: 0, reversed: 0, stayed: 0 };
+  for (const points of Object.values(history)) {
+    for (const k of [1, 2]) { // 1 = spread, 2 = total
+      const v = points.map(p => p[k]).filter(x => x !== null);
+      const i = v.findIndex(x => Math.abs(x - v[0]) >= 0.5);
+      if (i < 1 || i === v.length - 1) continue;
+      const after = (v[v.length - 1] - v[i]) * Math.sign(v[i] - v[0]);
+      count[after > 0 ? "continued" : after < 0 ? "reversed" : "stayed"]++;
+    }
+  }
+  return count;
+}
+
 export async function results(env) {
   await setup(env.DB);
   const { results: rows } = await env.DB.prepare("SELECT * FROM games ORDER BY tip DESC").all();
+  // Last 14 days of line snapshots, grouped by game as [time, spread, total]
+  const { results: snaps } = await env.DB.prepare("SELECT * FROM line_history WHERE ts > ? ORDER BY ts")
+    .bind(new Date(Date.now() - 14 * 864e5).toISOString()).all();
+  const history = {}, finished = {};
+  const started = new Map(rows.map(r => [r.id, Date.parse(r.tip) <= Date.now()]));
+  for (const s of snaps) {
+    const group = started.get(s.id) ? finished : history;
+    (group[s.id] ||= []).push([s.ts, s.spread, s.total]);
+  }
   return Response.json({
+    history,
+    trends: trends(finished),
     summary: summarize(rows),
     recorded: rows.length,
     lastRecorded: rows.reduce((m, r) => r.updated_at > m ? r.updated_at : m, "") || null,
