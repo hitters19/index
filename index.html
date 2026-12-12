@@ -985,5 +985,168 @@ $('slateDate').value=new Date().toISOString().slice(0,10);
 renderTracker();
 updateCounts();
 </script>
+    <script>
+/* CBB Edge upgrade: overrides the original functions */
+const MARGIN_SD = 11;                        // assumption until backtested
+const FALLBACK = { oe: 107, tempo: 68 };     // used only if the ratings file is partial
+
+const ALIASES = {
+  'uconn':'connecticut','ole miss':'mississippi','umass':'massachusetts','app st':'appalachian st',
+  'miami':'miami fl','uic':'illinois chicago','ualbany':'albany','sam houston':'sam houston st',
+  'mcneese':'mcneese st','nicholls':'nicholls st','grambling':'grambling st','ul monroe':'louisiana monroe',
+  'se louisiana':'southeastern louisiana','ut martin':'tennessee martin','long island university':'liu',
+  'american university':'american','pitt':'pittsburgh'
+};
+function teamKey(s){
+  let k=String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase()
+    .replace(/[.'’]/g,'').replace(/[^a-z0-9]+/g,' ').trim()
+    .replace(/ state\b/g,' st').replace(/^saint /,'st ');
+  return ALIASES[k]||k;
+}
+// Exact match only: "Kansas" must never match "Kansas State"
+getTeam = name => { const k=teamKey(name); return k ? teams.find(t=>teamKey(t.name)===k) : undefined; };
+
+const baseFindVal = findVal;
+findVal = (obj,keys) => baseFindVal(obj, keys.concat(
+  keys.includes('adjoe')?['adjo']:[], keys.includes('adjde')?['adjd']:[], keys.includes('adjtempo')?['adjt','adj_t']:[]));
+
+function leagueAvg(){
+  if(teams.length<300) return FALLBACK;
+  const mean=f=>teams.reduce((n,t)=>n+t[f],0)/teams.length;
+  return { oe:mean('oe'), tempo:mean('tempo') };
+}
+function normCdf(z){
+  const t=1/(1+0.2316419*Math.abs(z));
+  const p=Math.exp(-z*z/2)/Math.sqrt(2*Math.PI)*t*(0.31938153+t*(-0.356563782+t*(1.781477937+t*(-1.821255978+t*1.330274429))));
+  return z>0?1-p:p;
+}
+
+project = function(away,home,opts={}){
+  const a=getTeam(away), h=getTeam(home);
+  if(!a||!h) return {error:`Missing ratings for ${!a?away:home}. Import ratings with matching team names.`};
+  const avg=leagueAvg();
+  const poss=a.tempo+h.tempo-avg.tempo;
+  const hca=opts.neutral?0:(opts.hca??2.5);
+  const hp=(h.oe+a.de-avg.oe)*poss/100+hca/2+(opts.homeInj??0)+(opts.homeAdj??0);
+  const ap=(a.oe+h.de-avg.oe)*poss/100-hca/2+(opts.awayInj??0)+(opts.awayAdj??0);
+  const margin=hp-ap, total=hp+ap;
+  return {away:a.name,home:h.name,poss,hp,ap,margin,total,
+    winProb:normCdf(margin/MARGIN_SD),
+    marketSpread:opts.marketSpread??null, marketTotal:opts.marketTotal??null,
+    edge:opts.marketSpread!=null?margin+opts.marketSpread:null,
+    totalEdge:opts.marketTotal!=null?total-opts.marketTotal:null};
+};
+
+const baseRender = renderResult;
+renderResult = p => {
+  if(p.error) return baseRender(p);
+  const cover = p.edge===null?'':` · Home covers: <b>${(100*normCdf(p.edge/MARGIN_SD)).toFixed(0)}%</b>`;
+  return baseRender(p)+`<p>Home win: <b>${(100*p.winProb).toFixed(0)}%</b>${cover} <small>(uncalibrated)</small></p>`;
+};
+
+// Participant names inside one odds event may or may not include the mascot
+teamMatches = (a,b) => { const x=teamKey(a), y=teamKey(b); return !!x&&!!y&&(x===y||x.startsWith(y+' ')||y.startsWith(x+' ')); };
+const sameTeam = (n,loc,full) => !!n && (teamKey(n)===teamKey(loc)||teamKey(n)===teamKey(full));
+const oddsFor = g => oddsEvents.find(e=>sameTeam(e.home,g.home,g.homeFull)&&sameTeam(e.away,g.away,g.awayFull));
+
+// Skip "off the board" placeholders: real American odds are at least +/-100
+const basePrice = priceValue;
+priceValue = p => { const v=basePrice(p); return v!==null&&Math.abs(v)>=100?v:null; };
+
+bestMarketSpread = function(oe,margin){
+  if(!oe) return null;
+  const o=Object.entries(oe.books).filter(([,b])=>b.homeSpread!=null)
+    .map(([id,b])=>({book:BOOKS[id],line:b.homeSpread,price:b.homeSpreadPrice,edge:margin+b.homeSpread}));
+  if(!o.length) return null;
+  o.sort((a,b)=>a.line-b.line);
+  const away=o[0], home=o[o.length-1];          // best number for each side
+  return home.edge >= -away.edge ? home : away;
+};
+bestMarketTotal = function(oe,total){
+  if(!oe) return null;
+  const o=Object.entries(oe.books).filter(([,b])=>b.total!=null)
+    .map(([id,b])=>({book:BOOKS[id],line:b.total,edge:total-b.total}));
+  if(!o.length) return null;
+  o.sort((a,b)=>a.line-b.line);
+  const over=o[0], under=o[o.length-1];
+  return over.edge >= -under.edge ? over : under;
+};
+
+makeGameProjection = g => ({...project(g.away,g.home,{neutral:g.neutral}),gameId:g.id,date:g.date});
+
+const signed = v => (v>0?'+':'')+v.toFixed(1);
+
+renderBoard = function(){
+  const rows=slate.map(g=>({g,p:makeGameProjection(g)}));
+  const rated=rows.filter(r=>!r.p.error);
+  lastProjections=rated.map(r=>{
+    const s=bestMarketSpread(oddsFor(r.g),r.p.margin), t=bestMarketTotal(oddsFor(r.g),r.p.total);
+    return Object.assign(r.p,{neutral:r.g.neutral,s,t,marketSpread:s?s.line:null,marketTotal:t?t.line:null,book:s?s.book:''});
+  }).sort((x,y)=>Math.abs(y.s?.edge??0)-Math.abs(x.s?.edge??0));
+  const html=lastProjections.map(p=>`<tr>
+    <td>${p.away} @ ${p.home}${p.neutral?' <span class="tag">neutral</span>':''}</td>
+    <td>${new Date(p.date).toLocaleTimeString([], {hour:'numeric',minute:'2-digit'})}</td>
+    <td>${p.ap.toFixed(1)}–${p.hp.toFixed(1)}</td>
+    <td>${p.margin>0?p.home:p.away} -${Math.abs(p.margin).toFixed(1)}</td>
+    <td>${p.total.toFixed(1)}</td><td>${(100*p.winProb).toFixed(0)}%</td>
+    <td>${p.s?`${p.s.edge>=0?p.home:p.away} ${signed(p.s.edge>=0?p.s.line:-p.s.line)}: ${Math.abs(p.s.edge).toFixed(1)} pts (${p.s.book})`:'—'}</td>
+    <td>${p.t?`${p.t.edge>=0?'Over':'Under'} ${p.t.line}: ${Math.abs(p.t.edge).toFixed(1)} pts (${p.t.book})`:'—'}</td>
+    <td><button data-save="${p.gameId}">Track</button></td></tr>`).join('');
+  const missed=rows.filter(r=>r.p.error).map(r=>`${r.g.away} @ ${r.g.home}`);
+  $('boardTable').innerHTML=(html?`<table><thead><tr><th>Matchup</th><th>Tip</th><th>Score (away–home)</th><th>Fair spread</th><th>Fair total</th><th>Home win</th><th>Spread edge</th><th>Total edge</th><th></th></tr></thead><tbody>${html}</tbody></table>`:'<div class="empty">No games have matching ratings yet.</div>')
+    +(missed.length?`<p class="help">Not rated (${missed.length}): ${missed.join('; ')}</p>`:'')
+    +(teams.length<300?'<p class="help">Partial ratings file: using assumed national averages.</p>':'');
+  document.querySelectorAll('[data-save]').forEach(b=>b.onclick=()=>saveTrack(lastProjections.find(x=>String(x.gameId)===b.dataset.save)));
+  updateCounts();
+};
+
+// Capture the market line at the moment you track
+const baseSave = saveTrack;
+saveTrack = p => {
+  if(!p||p.error) return;
+  baseSave(p);
+  Object.assign(tracker[0],{marketSpread:p.marketSpread??'',marketTotal:p.marketTotal??'',book:p.book||$('book').value||''});
+  localStorage.setItem('cbbTracker',JSON.stringify(tracker)); renderTracker();
+};
+
+// Odds table: apply neutral site from the slate
+const baseOdds = renderOdds;
+renderOdds = function(){
+  const plain=project;
+  project=(a,h,o={})=>{
+    const g=slate.find(g=>sameTeam(a,g.away,g.awayFull)&&sameTeam(h,g.home,g.homeFull));
+    return g?plain(g.away,g.home,{...o,neutral:g.neutral}):plain(a,h,o);
+  };
+  try{ baseOdds(); } finally { project=plain; }
+};
+
+// Local date (the original used UTC, which rolls to tomorrow in the evening)
+const localToday = () => { const d=new Date(); return new Date(d-d.getTimezoneOffset()*60000).toISOString().slice(0,10); };
+$('slateDate').value=localToday();
+
+$('loadSlate').onclick=async()=>{
+  const d=$('slateDate').value||localToday();
+  $('slateStatus').textContent='Fetching ESPN scoreboard…';
+  try{
+    const res=await fetch(`https://site.api.espn.com/apis/site/v2/sports/basketball/mens-college-basketball/scoreboard?dates=${d.replaceAll('-','')}&groups=50&limit=500`);
+    if(!res.ok) throw Error('ESPN request failed: '+res.status);
+    slate=((await res.json()).events||[]).map(e=>{
+      const c=e.competitions?.[0], cs=c?.competitors||[];
+      const h=cs.find(x=>x.homeAway==='home')?.team, a=cs.find(x=>x.homeAway==='away')?.team;
+      return {id:e.id,date:e.date,neutral:!!c?.neutralSite,status:e.status?.type?.shortDetail,
+        home:h?.location||h?.displayName,away:a?.location||a?.displayName,homeFull:h?.displayName,awayFull:a?.displayName};
+    }).filter(g=>g.home&&g.away);
+    $('slateStatus').textContent=`Loaded ${slate.length} games from ESPN for ${d}.`;
+    $('slateStatus').className='status ok';
+    $('games').innerHTML=slate.map(g=>`<div style="padding:7px;border-bottom:1px solid var(--line)">${g.away} @ ${g.home} <span class="tag">${g.status||''}</span></div>`).join('')||'No games listed for this date.';
+    renderBoard(); if(oddsEvents.length) renderOdds();
+  }catch(e){ $('slateStatus').textContent=e.message; $('slateStatus').className='status err'; }
+};
+
+// Re-render when ratings change, and remember them between visits
+const baseImport = importRows;
+importRows = rows => { baseImport(rows); try{localStorage.setItem('cbbRatings',JSON.stringify(rows));}catch(e){} if(slate.length) renderBoard(); if(oddsEvents.length) renderOdds(); };
+try{ const saved=JSON.parse(localStorage.getItem('cbbRatings')||'null'); if(saved) importRows(saved); }catch(e){}
+</script>
 </body>
 </html>
