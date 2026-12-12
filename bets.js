@@ -119,7 +119,7 @@ $('sports').insertAdjacentHTML('afterbegin', '<button class="tab" data-sport="be
 document.querySelector('main').insertAdjacentHTML('beforeend', `<div id="bets">
   <div class="card"><h2>Best bets</h2><p class="help">The highest estimated value across college basketball and NFL. These are the model's top-rated plays, not proven winners. Check injuries and the live price first.</p>
   <div class="tablewrap" id="betsBody"><div class="empty">Loading…</div></div><p class="help" id="betsCount"></p></div>
-  <div class="card"><h2>Off-market lines</h2><p class="help">One book's number is better than the middle of the three. Odds may be up to 2 hours old, so it may be gone.</p><div class="tablewrap" id="offBody"></div></div></div>`);
+  <div class="card"><h2>Off-market lines</h2><p class="help">One book's number is better than the middle of the three. Odds may be up to 4 hours old, so it may be gone.</p><div class="tablewrap" id="offBody"></div></div></div>`);
 document.querySelectorAll('[data-sport]').forEach(b => b.onclick = async () => {
   document.querySelectorAll('[data-sport]').forEach(x => x.classList.toggle('active', x === b));
   const sport = b.dataset.sport;

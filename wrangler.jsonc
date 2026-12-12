@@ -10,9 +10,9 @@
       "database_id": "6cc65c64-e060-4305-b2dc-ae4b68173a25"
     }
   ],
-  // UTC times. In winter: 6am Eastern for final scores; 11am, 1, 4, 6 and 8pm for lines
+  // UTC times. In winter: 6am Eastern for final scores; 11am, 4 and 6pm for lines
   "triggers": {
-    "crons": ["0 11 * * *", "0 1,16,18,21,23 * * *"]
+    "crons": ["0 11 * * *", "0 16,21,23 * * *"]
   },
   "assets": {
     "directory": "./",

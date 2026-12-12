@@ -118,7 +118,7 @@ function renderMovement(){
     : 'No lines for upcoming games right now.')
     + `<p class="help">Timing assumes the move continues, which is not guaranteed. ${n
       ? `In the last 14 days, moves continued ${t.continued} of ${n} times, reversed ${t.reversed} and held ${t.stayed}.`
-      : 'How often moves continue will appear here as games are recorded.'} Lines are the middle value across books and may be up to 2 hours old.</p>`;
+      : 'How often moves continue will appear here as games are recorded.'} Lines are the middle value across books and may be up to 4 hours old.</p>`;
 }
 
 function renderPlays(){
