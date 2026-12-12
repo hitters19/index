@@ -681,7 +681,7 @@ async function loadOdds(){
             `Moneyline entries: ${mlCount}. ` +
             `Spread entries: ${spreadCount}. ` +
             `Total entries: ${totalCount}. ` +
-            `Source: TheRundown.`;
+            `Source: TheRundown, fetched ${data.fetchedAt ? new Date(data.fetchedAt).toLocaleTimeString() : 'just now'}${data.stale ? ' (older saved odds: the provider limit was hit)' : ''}.`;
 
         $('oddsStatus').className = 'status ok';
 
