@@ -139,6 +139,28 @@ function renderNfl(){
   $('nflStatus').textContent = `Model updated ${new Date(nfl.updated).toLocaleString()}. ${nflNote} Tap a game for details.`;
 }
 
+// Scheme matchups for one offense against one defense
+function matchupHtml(off, def){
+  const m = nfl.matchups;
+  if (!m) return '';
+  const pct = v => v == null ? '—' : (100 * v).toFixed(0) + '%';
+  const epa = v => v == null ? '—' : signed1(100 * v);
+  const rank = (key, t) => m.ranks[key]?.[t] ? `#${m.ranks[key][t][1]} (${epa(m.ranks[key][t][0])})` : '—';
+  const row = (...c) => `<tr>${c.map(x => `<td>${x}</td>`).join('')}</tr>`;
+  let html = `<h3>${off} offense vs ${def} defense: matchup</h3><table><tbody>
+    ${row('Pass rank (of 32)', `${off} offense ${rank('off_pass', off)}`, `${def} defense ${rank('def_pass', def)}`)}
+    ${row('Run rank (of 32)', `${off} offense ${rank('off_rush', off)}`, `${def} defense ${rank('def_rush', def)}`)}`;
+  const bo = m.blitz?.offense[off], bd = m.blitz?.defense[def];
+  if (bo && bd) html += row('Blitz', `${def} blitzes ${pct(bd.rate)} of dropbacks`, `${off}: ${epa(bo.yes)} vs blitz, ${epa(bo.no)} without`);
+  const c = m.coverage, co = c?.offense[off], cd = c?.defense[def];
+  if (co && cd){
+    html += row(`Man / zone (${c.season})`, `${def} plays man ${pct(cd.rate)}`, `${off}: ${epa(co.yes)} vs man, ${epa(co.no)} vs zone`);
+    for (const [name, share] of Object.entries(c.calls[def] || {}))
+      html += row(name.replace('_', ' ').toLowerCase().replace(/^./, x => x.toUpperCase()) + ` (${c.season})`, `${def} uses it ${pct(share)}`, `${off}: ${epa(c.versus[off]?.[name])} against it`);
+  }
+  return html + '</tbody></table>';
+}
+
 function showGame(g){
   const h = nfl.teams[g.home], a = nfl.teams[g.away];
   const row = (label, x, y, better) => `<tr><td>${label}</td><td>${x}</td><td>${y}</td><td class="muted">${better}</td></tr>`;
@@ -151,8 +173,8 @@ function showGame(g){
   $('nflDetail').innerHTML = `<h2>${g.away} @ ${g.home}</h2>
     <p>Quarterbacks assumed: <b>${g.awayQb || 'unknown'}</b> and <b>${g.homeQb || 'unknown'}</b>. <span class="tag">Check injury reports: a change is not picked up until it appears in the data.</span></p>
     <p>Rest: ${g.away} ${g.awayRest} days, ${g.home} ${g.homeRest} days · ${g.neutral ? 'Neutral site · ' : ''}${weatherText(g)}</p>
-    <div class="tablewrap">${table(a, h, g.away, g.home)}${table(h, a, g.home, g.away)}</div>
-    <p class="help">EPA is expected points added. These are season averages, not adjusted for opponent; the projection does adjust.</p>`;
+    <div class="tablewrap">${table(a, h, g.away, g.home)}${matchupHtml(g.away, g.home)}${table(h, a, g.home, g.away)}${matchupHtml(g.home, g.away)}</div>
+    <p class="help">EPA is expected points added. These are season averages, not adjusted for opponent; the projection does adjust. Matchup numbers are EPA per 100 plays; rank 1 is best. Higher favors the offense. Coverage from an earlier season may not reflect current coaches or players. Matchup data is for your judgment and does not change the projection: it did not improve accuracy in testing.</p>`;
   $('nflDetail').scrollIntoView({ behavior: 'smooth' });
 }
 
