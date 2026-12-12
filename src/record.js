@@ -85,6 +85,7 @@ async function scoreboard(date) {
     const a = c?.competitors?.find(x => x.homeAway === "away");
     return {
       id: e.id, date, tip: e.date, neutral: !!c?.neutralSite, final: !!e.status?.type?.completed,
+      venue: [c?.venue?.address?.city, c?.venue?.address?.state].filter(Boolean).join(", ") || null,
       home: h?.team?.location, away: a?.team?.location,
       homeFull: h?.team?.displayName, awayFull: a?.team?.displayName,
       homeScore: Number(h?.score), awayScore: Number(a?.score)
@@ -99,6 +100,11 @@ export async function setup(db) {
     open_spread REAL, open_total REAL, open_margin REAL, open_proj_total REAL,
     close_spread REAL, close_total REAL,
     home_score INTEGER, away_score INTEGER, updated_at TEXT)`).run();
+  for (const col of ["venue TEXT", "home_conf TEXT", "away_conf TEXT", "home_rest INTEGER", "away_rest INTEGER"]) {
+    try { await db.prepare("ALTER TABLE games ADD COLUMN " + col).run(); }
+    catch (e) { if (!/duplicate column/i.test(e.message)) throw e; }
+  }
+  await db.prepare("CREATE TABLE IF NOT EXISTS played (team TEXT, date TEXT, PRIMARY KEY (team, date))").run();
   await db.prepare("CREATE TABLE IF NOT EXISTS ratings (date TEXT PRIMARY KEY, teams TEXT)").run();
 }
 
@@ -106,6 +112,11 @@ async function saveFinals(db, games) {
   const q = db.prepare("UPDATE games SET home_score = ?, away_score = ? WHERE id = ?");
   const batch = games.filter(g => g.final).map(g => q.bind(g.homeScore, g.awayScore, g.id));
   if (batch.length) await db.batch(batch);
+
+  // Every finished game, rated or not, so rest days are not overstated
+  const p = db.prepare("INSERT OR IGNORE INTO played (team, date) VALUES (?, ?)");
+  const seen = games.filter(g => g.final).flatMap(g => [p.bind(teamKey(g.home), g.date), p.bind(teamKey(g.away), g.date)]);
+  if (seen.length) await db.batch(seen);
 }
 
 // loadRatings and loadOdds return the same Responses as /api/ratings and /api/odds
@@ -149,6 +160,17 @@ export async function record(env, { loadRatings, loadOdds }, now = new Date(), w
       open_spread = COALESCE(open_spread, ?10), open_total = COALESCE(open_total, ?11),
       close_spread = COALESCE(?10, close_spread), close_total = COALESCE(?11, close_total)`);
 
+  // Days since each team's last recorded game (null until history builds up)
+  const { results: last } = await env.DB.prepare("SELECT team, MAX(date) AS date FROM played WHERE date < ? GROUP BY team")
+    .bind(today).all();
+  const lastPlayed = new Map(last.map(x => [x.team, x.date]));
+  const rest = name => {
+    const d = lastPlayed.get(teamKey(name));
+    const days = d ? Math.round((Date.parse(today) - Date.parse(d)) / 864e5) : null;
+    return days !== null && days <= 14 ? days : null;
+  };
+  const extra = env.DB.prepare("UPDATE games SET venue = ?, home_conf = ?, away_conf = ?, home_rest = ?, away_rest = ? WHERE id = ?");
+
   const batch = [];
   for (const g of upcoming) {
     const h = byKey.get(teamKey(g.home)), a = byKey.get(teamKey(g.away));
@@ -158,6 +180,7 @@ export async function record(env, { loadRatings, loadOdds }, now = new Date(), w
       m.spread, m.total,
       m.spread === null ? null : p.margin, m.total === null ? null : p.total,
       now.toISOString()));
+    batch.push(extra.bind(g.venue, h.conf ?? null, a.conf ?? null, rest(g.home), rest(g.away), g.id));
   }
   if (batch.length) await env.DB.batch(batch);
 }
@@ -201,6 +224,56 @@ export function summarize(rows) {
   };
 }
 
+// How much to trust the model over the market: least-squares fit once there is enough data
+export function weights(rows) {
+  const fit = (list, model, market, actual) => {
+    if (list.length < 200) return 0.3; // assumption until then
+    let top = 0, bottom = 0;
+    for (const r of list) {
+      const d = model(r) - market(r);
+      top += d * (actual(r) - market(r)); bottom += d * d;
+    }
+    return bottom ? Math.min(1, Math.max(0, top / bottom)) : 0.3;
+  };
+  const done = rows.filter(r => r.home_score !== null);
+  const s = done.filter(r => r.open_spread !== null), t = done.filter(r => r.open_total !== null);
+  return {
+    spread: fit(s, r => r.open_margin, r => -r.open_spread, r => r.home_score - r.away_score),
+    total: fit(t, r => r.open_proj_total, r => r.open_total, r => r.home_score + r.away_score),
+    spreadGames: s.length, totalGames: t.length
+  };
+}
+
+export function breakdown(rows) {
+  const groups = new Map();
+  const add = (name, result, clv) => {
+    const g = groups.get(name) || { name, picks: 0, wins: 0, losses: 0, pushes: 0, sum: 0, n: 0 };
+    g.picks++;
+    g[result > 0 ? "wins" : result < 0 ? "losses" : "pushes"]++;
+    if (clv !== null) { g.sum += clv; g.n++; }
+    groups.set(name, g);
+  };
+  const size = e => e < 1 ? "0-1" : e < 3 ? "1-3" : e < 6 ? "3-6" : "6+";
+
+  for (const r of rows.filter(r => r.home_score !== null)) {
+    const conf = !r.home_conf || !r.away_conf ? null
+      : r.home_conf === r.away_conf ? r.home_conf + " games" : "Non-conference";
+    const grade = (market, edge, sideName, outcome, move) => {
+      const side = Math.sign(edge);
+      if (!side) return;
+      const result = side * outcome, clv = move === null ? null : side * move;
+      for (const name of [`${market}: all`, `${market}: edge ${size(Math.abs(edge))} pts`,
+        `${market}: ${sideName(side)}`, conf && `${market}: ${conf}`]) if (name) add(name, result, clv);
+    };
+    if (r.open_spread !== null) grade("Spread", r.open_margin + r.open_spread, s => s > 0 ? "home picks" : "away picks",
+      r.home_score - r.away_score + r.open_spread, r.close_spread === null ? null : r.open_spread - r.close_spread);
+    if (r.open_total !== null) grade("Total", r.open_proj_total - r.open_total, s => s > 0 ? "overs" : "unders",
+      r.home_score + r.away_score - r.open_total, r.close_total === null ? null : r.close_total - r.open_total);
+  }
+  return [...groups.values()].map(({ sum, n, ...g }) => ({ ...g, clv: n ? sum / n : null }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
 export async function results(env) {
   await setup(env.DB);
   const { results: rows } = await env.DB.prepare("SELECT * FROM games ORDER BY tip DESC").all();
@@ -208,6 +281,8 @@ export async function results(env) {
     summary: summarize(rows),
     recorded: rows.length,
     lastRecorded: rows.reduce((m, r) => r.updated_at > m ? r.updated_at : m, "") || null,
-    games: rows.slice(0, 200)
+    weights: weights(rows),
+    breakdown: breakdown(rows),
+    games: rows.slice(0, 400)
   });
 }
