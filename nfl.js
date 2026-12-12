@@ -121,7 +121,7 @@ function renderNfl(){
       const lean = market === 'spread' ? (side === 'home' ? g.home : g.away) : side === 'over' ? 'Over' : 'Under';
       return `<td>${path.map(v => market === 'spread' && v > 0 ? '+' + v : v).join(' → ')}</td><td class="${advice.cls}">${lean}: ${advice.label}</td>`;
     };
-    rows.push(`<tr data-game="${g.id}" style="cursor:pointer"><td><b>${g.away} @ ${g.home}</b></td>
+    rows.push(`<tr data-game="${g.id}" style="cursor:pointer"><td><b>${g.away} @ ${g.home}</b>${qbWarning(g) ? ' <span class="tag">⚠ QB out/doubtful</span>' : ''}</td>
       <td>${new Date(g.kickoff).toLocaleString([], {weekday:'short', hour:'numeric', minute:'2-digit'})}</td>
       <td>${((g.total - g.margin) / 2).toFixed(1)}–${((g.total + g.margin) / 2).toFixed(1)}</td><td>${fair(g)}</td>${cell('spread')}
       <td>${g.total.toFixed(1)}</td>${cell('total')}<td>${weatherText(g)}</td></tr>`);
@@ -132,7 +132,7 @@ function renderNfl(){
     <th>Home spread</th><th>Lean and timing</th><th>Model total</th><th>Total</th><th>Lean and timing</th><th>Weather</th></tr></thead><tbody>${rows.join('')}</tbody></table>`
     : '<div class="empty">No upcoming games in the data yet.</div>';
   $('nflPlays').innerHTML = plays.length ? `<table><thead><tr><th>Matchup</th><th>Play</th><th>Price</th><th>Book</th><th>Win chance</th><th>Est. value</th><th>Timing</th></tr></thead><tbody>${
-    plays.map(({g, play, advice}) => `<tr><td>${g.away} @ ${g.home}</td><td><b>${pickText(g, play)}</b></td><td>${formatML(play.price)}</td><td>${play.book}</td>
+    plays.map(({g, play, advice}) => `<tr><td>${g.away} @ ${g.home}${qbWarning(g) ? ' <span class="tag">⚠ QB</span>' : ''}</td><td><b>${pickText(g, play)}</b></td><td>${formatML(play.price)}</td><td>${play.book}</td>
     <td>${(100 * play.win).toFixed(1)}%</td><td class="good">${(100 * play.ev).toFixed(1)}%</td><td class="${advice.cls}">${advice.label}</td></tr>`).join('')}</tbody></table>`
     : '<div class="empty">No bets with at least 2% estimated value. In past testing the model added little beyond the market line, so this will be common.</div>';
   document.querySelectorAll('[data-game]').forEach(tr => tr.onclick = () => showGame(nfl.games.find(g => g.id === tr.dataset.game)));
@@ -161,6 +161,18 @@ function matchupHtml(off, def){
   return html + '</tbody></table>';
 }
 
+const qbWarning = g => [g.awayQbOut && `${g.awayQb} (${g.away})`, g.homeQbOut && `${g.homeQb} (${g.home})`].filter(Boolean).join(', ');
+
+function injuryHtml(g){
+  if (!nfl.injuriesChecked || !g.homeInjuries) return '<p class="tag">Injury report not loaded.</p>';
+  const list = (team, rows) => `<h3>${team} injury report</h3>${rows.length
+    ? `<table><tbody>${rows.map(([name, pos, status]) => `<tr><td>${name}</td><td>${pos}</td><td class="${status === 'Questionable' ? 'muted' : 'bad'}">${status}</td></tr>`).join('')}</tbody></table>`
+    : '<p class="muted">Nobody listed yet for this week.</p>'}`;
+  return `${qbWarning(g) ? `<p class="status err">Assumed quarterback listed out or doubtful: ${qbWarning(g)}. The projection does not account for this.</p>` : ''}
+    <div class="tablewrap">${list(g.away, g.awayInjuries)}${list(g.home, g.homeInjuries)}</div>
+    <p class="help">From the official weekly report, checked ${new Date(nfl.injuriesChecked).toLocaleString()}. Late scratches may be missing. Injuries do not change the projection.</p>`;
+}
+
 function showGame(g){
   const h = nfl.teams[g.home], a = nfl.teams[g.away];
   const row = (label, x, y, better) => `<tr><td>${label}</td><td>${x}</td><td>${y}</td><td class="muted">${better}</td></tr>`;
@@ -172,6 +184,7 @@ function showGame(g){
   $('nflDetail').style.display = '';
   $('nflDetail').innerHTML = `<h2>${g.away} @ ${g.home}</h2>
     <p>Quarterbacks assumed: <b>${g.awayQb || 'unknown'}</b> and <b>${g.homeQb || 'unknown'}</b>. <span class="tag">Check injury reports: a change is not picked up until it appears in the data.</span></p>
+    ${injuryHtml(g)}
     <p>Rest: ${g.away} ${g.awayRest} days, ${g.home} ${g.homeRest} days · ${g.neutral ? 'Neutral site · ' : ''}${weatherText(g)}</p>
     <div class="tablewrap">${table(a, h, g.away, g.home)}${matchupHtml(g.away, g.home)}${table(h, a, g.home, g.away)}${matchupHtml(g.home, g.away)}</div>
     <p class="help">EPA is expected points added. These are season averages, not adjusted for opponent; the projection does adjust. Matchup numbers are EPA per 100 plays; rank 1 is best. Higher favors the offense. Coverage from an earlier season may not reflect current coaches or players. Matchup data is for your judgment and does not change the projection: it did not improve accuracy in testing.</p>`;

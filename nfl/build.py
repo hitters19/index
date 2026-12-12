@@ -11,7 +11,7 @@ BASE = 'https://github.com/nflverse/nflverse-data/releases/download/'
 D = sys.argv[1] + '/' if len(sys.argv) > 1 else None
 
 def src(path):
-    name = path.split('/')[-1].replace('play_by_play_', 'pbp').replace('ftn_charting_', 'ftn').replace('pbp_participation_', 'part')
+    name = path.split('/')[-1].replace('play_by_play_', 'pbp').replace('ftn_charting_', 'ftn').replace('pbp_participation_', 'part').replace('injuries_', 'inj')
     return D + name if D else BASE + path
 
 cols=['game_id','posteam','defteam','play_type','epa','success','wp','qb_dropback','passer_player_id','rusher_player_id','qb_scramble']
@@ -271,6 +271,23 @@ for season in (SEASON, SEASON - 1):  # coverage is usually published after a sea
     except Exception as e:
         print('coverage data unavailable', season, e)
 
-json.dump({'matchups': matchups, 'updated': NOW.isoformat(), 'season': SEASON, 'games': games, 'teams': profile, 'backtest': backtest,
+# ---------- official injury report for each upcoming game (shown and flagged, not modeled) ----------
+injury_status = None
+try:
+    inj = pd.read_csv(src(f'injuries/injuries_{SEASON}.csv'), low_memory=False,
+                      usecols=['week', 'team', 'full_name', 'position', 'report_status'])
+    inj = inj[inj.report_status.isin(['Out', 'Doubtful', 'Questionable'])]
+    order = {'Out': 0, 'Doubtful': 1, 'Questionable': 2}
+    for game in games:
+        for side, qb in (('home', 'homeQb'), ('away', 'awayQb')):
+            rows = inj[(inj.week == game['week']) & (inj.team == game[side])]
+            rows = rows.sort_values('report_status', key=lambda c: c.map(order))
+            game[side + 'Injuries'] = [[r.full_name, r.position, r.report_status] for r in rows.itertuples()]
+            game[side + 'QbOut'] = bool(((rows.full_name == game[qb]) & rows.report_status.isin(['Out', 'Doubtful'])).any())
+    injury_status = NOW.isoformat()
+except Exception as e:
+    print('injury report unavailable', e)
+
+json.dump({'injuriesChecked': injury_status, 'matchups': matchups, 'updated': NOW.isoformat(), 'season': SEASON, 'games': games, 'teams': profile, 'backtest': backtest,
            'live': live, 'log': log, 'dist': dist}, open('nfl.json', 'w'), separators=(',', ':'))
 print(f'{len(games)} upcoming games; backtest spread', backtest['spread'], 'total', backtest['total'])
