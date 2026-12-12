@@ -438,48 +438,86 @@ updateCounts();
 
 /* ---------- SPORTSBOOK ODDS INTEGRATION ---------- */
 
+
 function eventTeams(ev){
-    const arr = ev.teams || ev.teams_normalized || [];
+    const teams = ev.teams || ev.teams_normalized || [];
 
-    const home = arr.find(t =>
-        t.is_home === true ||
-        t.home_away === 'home' ||
-        t.homeAway === 'home'
-    );
-
-    const away = arr.find(t =>
-        t.is_away === true ||
-        t.home_away === 'away' ||
-        t.homeAway === 'away'
-    );
-
-    return {
-        home: home?.name || ev.home_team || ev.homeTeam || '',
-        away: away?.name || ev.away_team || ev.awayTeam || ''
+    const getName = t => {
+        if (typeof t === 'string') return t;
+        return t?.name || t?.team_name || t?.display_name ||
+               t?.displayName || t?.full_name || '';
     };
+
+    let home = '';
+    let away = '';
+
+    if (Array.isArray(teams)) {
+        const h = teams.find(t =>
+            t?.is_home === true ||
+            String(t?.is_home).toLowerCase() === 'true' ||
+            String(t?.home_away || t?.homeAway || '').toLowerCase() === 'home' ||
+            String(t?.location || '').toLowerCase() === 'home'
+        );
+
+        const a = teams.find(t =>
+            t?.is_away === true ||
+            String(t?.is_away).toLowerCase() === 'true' ||
+            String(t?.home_away || t?.homeAway || '').toLowerCase() === 'away' ||
+            String(t?.location || '').toLowerCase() === 'away'
+        );
+
+        home = getName(h);
+        away = getName(a);
+    } else if (teams && typeof teams === 'object') {
+        home = getName(teams.home || teams.home_team);
+        away = getName(teams.away || teams.away_team);
+    }
+
+    home = home || getName(ev.home_team || ev.homeTeam);
+    away = away || getName(ev.away_team || ev.awayTeam);
+
+    return {home, away};
 }
 
-function priceValue(p) {
-  if (p == null) return null;
-  if (typeof p === 'number' || typeof p === 'string') return num(p);
-  return num(p.price ?? p.odds ?? p.value);
-}    
+function priceValue(p){
+    if (p == null) return null;
+
+    if (typeof p === 'number' || typeof p === 'string') {
+        return num(p);
+    }
+
+    if (Array.isArray(p)) {
+        return p.length ? priceValue(p[0]) : null;
+    }
+
+    return num(
+        p.price ??
+        p.odds ??
+        p.value ??
+        p.american_odds ??
+        p.american
+    );
+}
 
 function lineValue(line){
     return num(
         line?.value ??
         line?.line ??
         line?.points ??
-        line?.handicap
+        line?.handicap ??
+        line?.total
     );
 }
 
-function participantIsTeam(participant,teamName){
-    const name = participant.name ||
-        participant.team_name ||
-        participant.description || '';
+function participantIsTeam(participant, teamName){
+    if (!teamName) return false;
 
-    return teamMatches(name,teamName);
+    const name = participant?.name ||
+        participant?.team_name ||
+        participant?.description ||
+        participant?.team?.name || '';
+
+    return teamMatches(name, teamName);
 }
 
 function normalizeOddsEvent(ev){
@@ -504,74 +542,72 @@ function normalizeOddsEvent(ev){
 
     const markets = ev.markets || [];
 
-    for(const market of markets){
+    for (const market of markets) {
 
         const id = String(market.market_id ?? market.id ?? '');
         const participants = market.participants || [];
 
-        for(const participant of participants){
+        for (const participant of participants) {
 
             const pname = String(
                 participant.name ||
-                participant.description || ''
-            );
+                participant.description ||
+                ''
+            ).trim();
 
-            const isHome = participantIsTeam(participant,out.home);
-            const isAway = participantIsTeam(participant,out.away);
+            const isHome = participantIsTeam(participant, out.home);
+            const isAway = participantIsTeam(participant, out.away);
             const isOver = /^over$/i.test(pname);
             const isUnder = /^under$/i.test(pname);
 
-            for(const line of (participant.lines || [])){
+            for (const line of (participant.lines || [])) {
 
                 const value = lineValue(line);
                 const prices = line.prices || {};
 
-                for(const affiliate of ['19','22','23']){
+                for (const affiliate of ['19','22','23']) {
 
-                    const priceObj = prices[affiliate];
+                    const priceObj = prices[affiliate] ??
+                        prices[Number(affiliate)];
+
                     const price = priceValue(priceObj);
 
-                    if(price === null) continue;
+                    if (price === null) continue;
 
                     const book = out.books[affiliate];
 
-                    if(id === '1'){
-
-                        if(isHome){
+                    if (id === '1') {
+                        if (isHome) {
                             book.homeML = price;
                             out.marketCounts.moneyline++;
                         }
-
-                        if(isAway){
+                        if (isAway) {
                             book.awayML = price;
                             out.marketCounts.moneyline++;
                         }
                     }
 
-                    if(id === '2' && value !== null){
-
-                        if(isHome){
+                    if (id === '2' && value !== null) {
+                        if (isHome) {
                             book.homeSpread = value;
                             book.homeSpreadPrice = price;
                             out.marketCounts.spread++;
                         }
-
-                        if(isAway){
+                        if (isAway) {
                             book.awaySpread = value;
                             book.awaySpreadPrice = price;
                             out.marketCounts.spread++;
                         }
                     }
 
-                    if(id === '3' && value !== null){
-
-                        if(isOver){
+                    if (id === '3' && value !== null) {
+                        if (isOver) {
                             book.total = value;
                             book.overPrice = price;
                             out.marketCounts.total++;
                         }
 
-                        if(isUnder){
+                        if (isUnder) {
                             book.total = value;
                             book.underPrice = price;
                             out.marketCounts.total++;
