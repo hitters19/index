@@ -43,13 +43,26 @@ def trained(X, y):
     return lambda A: np.minimum(fix(curve(base(A))), 0.7)
 
 
+OTHER = 0.25   # touchdowns per game from defense, returns and players with no usual role
+
+
+def first_chances(p):
+    """Chance each player scores the game's first touchdown, from everyone's anytime chances."""
+    rate = -np.log1p(-p)
+    total = rate.sum() + OTHER
+    return rate / total * (1 - np.exp(-total))
+
+
 def build(src, season, games, upcoming, ruled_out, questionable):
     """games: nflverse schedule. upcoming: list of projection dicts (from build.py).
     Returns ({game_id: [player rows]}, backtest)."""
     years = range(season - 4, season + 1)
     cols = ['game_id', 'posteam', 'defteam', 'yardline_100', 'air_yards', 'rush_attempt', 'pass_attempt', 'qb_kneel',
-            'two_point_attempt', 'rusher_player_id', 'receiver_player_id', 'rush_touchdown', 'pass_touchdown']
+            'two_point_attempt', 'rusher_player_id', 'receiver_player_id', 'rush_touchdown', 'pass_touchdown',
+            'play_id', 'touchdown', 'td_player_id']
     p = pd.concat(pd.read_csv(src(f'pbp/play_by_play_{y}.csv.gz'), usecols=cols, low_memory=False) for y in years)
+    firsts = (p[(p.touchdown == 1) & p.td_player_id.notna()].sort_values('play_id')
+              .drop_duplicates('game_id').set_index('game_id').td_player_id.to_dict())
     p = p[(p.two_point_attempt != 1) & (p.qb_kneel != 1) & p.posteam.notna()]
     r = p[(p.rush_attempt == 1) & p.rusher_player_id.notna()]
     t = p[(p.pass_attempt == 1) & p.receiver_player_id.notna()]
@@ -150,7 +163,7 @@ def build(src, season, games, upcoming, ruled_out, questionable):
                 for pid, s, x in candidates(pids, team, opp, implied(g.spread_line, g.total_line, home)):
                     row = used.get((gid, pid))
                     X.append(x); y.append(float(row is not None and row.td > 0))
-                    meta.append((int(g.season), gid, team))
+                    meta.append((int(g.season), gid, team, pid))
         # only now add this game to the history, so nothing sees its own result
         for team, pids in by_team.items():
             opp = g.away_team if team == g.home_team else g.home_team
@@ -191,6 +204,23 @@ def build(src, season, games, upcoming, ruled_out, questionable):
     backtest = {'players': int(ok.sum()), 'buckets': buckets, 'seasons': sorted(int(s) for s in set(seasons[ok])),
                 'topChance': float(pred[top].mean()), 'topScored': float(y[top].mean()), 'teamGames': len(top)}
 
+    # ---- first touchdown: same test, game by game ----
+    by_game = {}
+    for i in np.where(ok)[0]:
+        by_game.setdefault(meta[i][1], []).append(i)
+    fp, fy, best = [], [], []
+    for gid, idx in by_game.items():
+        chance = first_chances(pred[idx])
+        hit = np.array([float(meta[i][3] == firsts.get(gid)) for i in idx])
+        fp += list(chance); fy += list(hit)
+        best.append(hit[np.argsort(-chance)[:3]])
+    fp, fy, best = np.array(fp), np.array(fy), np.array(best)
+    backtest['first'] = {
+        'games': len(by_game), 'top1': float(best[:, 0].mean()), 'top3': float(best.sum(1).mean()),
+        'buckets': [{'lo': lo, 'hi': hi, 'n': int(m.sum()), 'predicted': float(fp[m].mean()), 'actual': float(fy[m].mean())}
+                    for lo, hi in [(0, .05), (.05, .1), (.1, .15), (.15, .2), (.2, 1)]
+                    for m in [(fp >= lo) & (fp < hi)] if m.sum()]}
+
     # ---- upcoming games ----
     model = trained(X, y)
     try:
@@ -206,7 +236,7 @@ def build(src, season, games, upcoming, ruled_out, questionable):
         # use the betting line for expected points when the schedule file has it, otherwise the model
         line = pd.notna(row.spread_line) and pd.notna(row.total_line)
         spread, total = (row.spread_line, row.total_line) if line else (game['margin'], game['total'])
-        rows = []
+        rows, sides = [], []
         for side in ('home', 'away'):
             team, opp = game[side], game['away' if side == 'home' else 'home']
             gone = {norm(n) for n in ruled_out.get((season, game['week'], team), set())}
@@ -217,11 +247,19 @@ def build(src, season, games, upcoming, ruled_out, questionable):
             cands = candidates(pids, team, opp, implied(spread, total, side == 'home'))
             if not cands: continue
             probs = model(np.array([c[2] for c in cands]))
-            ranked = sorted(zip(probs, cands), key=lambda v: -v[0])[:8]
-            for prob, (pid, s, _) in ranked:
+            sides.append((team, doubt, probs, cands))
+        # the first touchdown depends on everyone in the game, so work it out with both teams together
+        both = first_chances(np.concatenate([v[2] for v in sides])) if len(sides) == 2 else None
+        start = 0
+        for team, doubt, probs, cands in sides:
+            firsts_here = both[start:start + len(probs)] if both is not None else [0] * len(probs)
+            start += len(probs)
+            ranked = sorted(zip(probs, firsts_here, cands), key=lambda v: -v[0])[:8]
+            for prob, first, (pid, s, _) in ranked:
                 name = names.get(pid)
                 if not name or prob < 0.08: continue
                 rows.append([name, team, positions.get(pid, ''), round(float(prob), 3), round(float(s['gl']), 2),
-                             round(float(s['car']), 2), round(float(s['tgt']), 2), int(norm(name) in doubt)])
+                             round(float(s['car']), 2), round(float(s['tgt']), 2), int(norm(name) in doubt),
+                             round(float(first), 3)])
         out[game['id']] = sorted(rows, key=lambda v: -v[3])
     return out, backtest
