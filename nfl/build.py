@@ -1,5 +1,6 @@
 """Builds nfl.json: ratings from play-by-play, projections, weather and an honest backtest.
 Run by .github/workflows/nfl.yml. Data: nflverse (github.com/nflverse), weather: api.weather.gov"""
+import td
 import json, sys, time, datetime as dt, urllib.request
 from zoneinfo import ZoneInfo
 import pandas as pd, numpy as np
@@ -11,7 +12,7 @@ BASE = 'https://github.com/nflverse/nflverse-data/releases/download/'
 D = sys.argv[1] + '/' if len(sys.argv) > 1 else None
 
 def src(path):
-    name = path.split('/')[-1].replace('play_by_play_', 'pbp').replace('ftn_charting_', 'ftn').replace('pbp_participation_', 'part').replace('injuries_', 'inj').replace('snap_counts_', 'snap').replace('depth_charts_', 'dc')
+    name = path.split('/')[-1].replace('play_by_play_', 'pbp').replace('ftn_charting_', 'ftn').replace('pbp_participation_', 'part').replace('injuries_', 'inj').replace('snap_counts_', 'snap').replace('depth_charts_', 'dc').replace('stats_player_week_', 'ps')
     return D + name if D else BASE + path
 
 cols=['game_id','posteam','defteam','play_type','epa','success','wp','qb_dropback','passer_player_id','rusher_player_id','qb_scramble']
@@ -351,6 +352,16 @@ try:
 except Exception as e:
     print('injury report unavailable', e)
 
-json.dump({'injuriesChecked': injury_status, 'matchups': matchups, 'updated': NOW.isoformat(), 'season': SEASON, 'games': games, 'teams': profile, 'backtest': backtest,
+# ---------- anytime touchdown chances (a failure here must not stop the rest of the update) ----------
+td_test = None
+try:
+    doubtful = reports[reports.report_status == 'Questionable'].groupby(['season', 'week', 'team']).full_name.apply(set).to_dict()
+    scorers, td_test = td.build(src, SEASON, g, games, ruled_out, doubtful)
+    for game in games:
+        game['scorers'] = scorers.get(game['id'], [])
+except Exception as e:
+    print('touchdown model failed', repr(e))
+
+json.dump({'tdBacktest': td_test, 'injuriesChecked': injury_status, 'matchups': matchups, 'updated': NOW.isoformat(), 'season': SEASON, 'games': games, 'teams': profile, 'backtest': backtest,
            'live': live, 'log': log, 'dist': dist}, open('nfl.json', 'w'), separators=(',', ':'))
 print(f'{len(games)} upcoming games; backtest spread', backtest['spread'], 'total', backtest['total'])
