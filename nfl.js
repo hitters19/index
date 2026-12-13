@@ -202,13 +202,57 @@ function renderNflAccuracy(){
     <p>Live picks since launch (W-L-P, graded at the closing line): spread ${rec(nfl.live.spread)}, total ${rec(nfl.live.total)}.</p>`;
 }
 
+// ---------- anytime touchdown scorers ----------
+const tdOdds = () => { try { return JSON.parse(localStorage.getItem('tdOdds')) || {}; } catch(e){ return {}; } };
+const fairOdds = p => p >= 0.5 ? '-' + Math.round(100 * p / (1 - p)) : '+' + Math.round(100 * (1 - p) / p);
+
+function tdVerdict(chance, text){
+  const odds = Number(String(text || '').replace(/[^0-9+-]/g, ''));
+  if (!(Math.abs(odds) >= 100)) return { cls: 'muted', label: '' };
+  const needs = odds > 0 ? 100 / (odds + 100) : -odds / (100 - odds), gap = chance - needs;
+  const label = `${gap >= 0.05 ? (gap >= 0.15 ? 'Big gap, check news' : 'Worth a look') : 'Pass'} (needs ${(100 * needs).toFixed(0)}%)`;
+  return { cls: gap >= 0.15 ? 'tag' : gap >= 0.05 ? 'good' : 'muted', label };
+}
+
+function renderScorers(){
+  const upcoming = nfl.games.filter(g => new Date(g.kickoff) > new Date() && (g.scorers || []).length);
+  const week = Math.min(...upcoming.map(g => g.week));
+  upcoming.splice(0, upcoming.length, ...upcoming.filter(g => g.week === week));   // one week at a time
+  const pick = $('tdGame'), was = pick.value;
+  pick.innerHTML = '<option value="">Top 15 across all games</option>' + upcoming.map(g =>
+    `<option value="${g.id}">${g.away} @ ${g.home}, ${new Date(g.kickoff).toLocaleString([], {weekday:'short', hour:'numeric', minute:'2-digit'})}</option>`).join('');
+  pick.value = upcoming.some(g => g.id === was) ? was : '';
+  if (!upcoming.length){ $('tdBody').innerHTML = '<div class="empty">Touchdown chances will appear after the next NFL data update.</div>'; return; }
+  let rows = upcoming.filter(g => !pick.value || g.id === pick.value).flatMap(g => g.scorers.map(r => ({ g, r }))).sort((a, b) => b.r[3] - a.r[3]);
+  if (!pick.value) rows = rows.slice(0, 15);
+  const saved = tdOdds(), pct = v => (100 * v).toFixed(0) + '%';
+  $('tdBody').innerHTML = `<table><thead><tr><th>Player</th><th>Chance</th><th>Fair price</th><th>DraftKings odds</th><th></th></tr></thead><tbody>${rows.map(({g, r}) => {
+    const [name, team, pos, chance, goal, carries, targets, questionable] = r, key = g.id + '|' + name, v = tdVerdict(chance, saved[key]);
+    const work = pos === 'RB' || pos === 'QB' ? `${pct(goal)} of goal-line runs, ${pct(carries)} of carries` : `${pct(targets)} of targets`;
+    return `<tr><td><b>${name}</b>${questionable ? ' <span class="tag">Q</span>' : ''}<br><span class="muted">${team} ${pos} · ${work}</span></td>
+      <td><b>${pct(chance)}${chance >= 0.7 ? '+' : ''}</b></td><td>${fairOdds(chance)}</td>
+      <td><input type="text" data-td="${key.replace(/"/g, '')}" data-chance="${chance}" value="${String(saved[key] || '').replace(/[^0-9+-]/g, '')}" placeholder="+150" style="width:80px"></td>
+      <td class="${v.cls}">${v.label}</td></tr>`;
+  }).join('')}</tbody></table>`;
+  document.querySelectorAll('[data-td]').forEach(input => input.oninput = () => {
+    const all = tdOdds(); all[input.dataset.td] = input.value;
+    try { localStorage.setItem('tdOdds', JSON.stringify(all)); } catch(e){}
+    const v = tdVerdict(Number(input.dataset.chance), input.value), cell = input.closest('tr').lastElementChild;
+    cell.className = v.cls; cell.textContent = v.label;
+  });
+  const t = nfl.tdBacktest;
+  $('tdNote').textContent = t ? `Tested on ${t.players.toLocaleString()} player games (${t.seasons.join(', ')}). ` +
+    t.buckets.filter(b => b.lo >= 0.2).map(b => `Given ${Math.round(100 * b.lo)}–${Math.round(100 * b.hi)}%: scored ${pct(b.actual)}`).join(' · ') +
+    `. Not tested against sportsbook touchdown odds, so profit is unproven. Q means questionable. Players just back from a long absence may be missing.` : '';
+}
+
 async function loadNfl(){
   try{
     $('nflStatus').textContent = 'Loading NFL data…';
     const res = await fetch('/nfl.json', { cache: 'no-cache' });
     if (!res.ok) throw Error('NFL data is not built yet (HTTP ' + res.status + ').');
     nfl = await res.json();
-    renderNflAccuracy(); renderNfl();
+    renderNflAccuracy(); renderNfl(); renderScorers();
     fetch('/api/nfl-lines').then(r => r.json()).then(d => { nflLines = d.history || {}; renderNfl(); }).catch(() => {});
     const dates = [...new Set(nfl.games.filter(g => new Date(g.kickoff) > new Date() && new Date(g.kickoff) - Date.now() < 5 * 864e5).map(g => g.date))];
     for (const d of dates){
@@ -225,10 +269,13 @@ document.querySelector('main .tabs').insertAdjacentHTML('beforebegin', '<div cla
 document.querySelector('main').insertAdjacentHTML('beforeend', `<div id="nfl">
   <div class="status" id="nflStatus"></div>
   <div class="card"><h2>Best NFL plays</h2><div class="tablewrap" id="nflPlays"></div></div>
+  <div class="card"><h2>Anytime touchdown scorers</h2><p class="help">Chance of a rushing or receiving touchdown. Type in DraftKings' odds to compare. Touchdown bets are very swingy, so keep them small.</p>
+    <select id="tdGame"></select><div class="tablewrap" id="tdBody"></div><p class="help" id="tdNote"></p></div>
   <div class="card"><h2>Sportsbook lines</h2><div class="tablewrap" id="nflBooks"></div></div>
   <div class="card"><h2>NFL board</h2><div class="tablewrap" id="nflBoard"></div></div>
   <div class="card" id="nflDetail" style="display:none"></div>
   <div class="card"><h2>How accurate is this model?</h2><div id="nflAccuracy"></div></div></div>`);
+$('tdGame').onchange = renderScorers;
 document.querySelectorAll('[data-sport]').forEach(b => b.onclick = () => {
   document.querySelectorAll('[data-sport]').forEach(x => x.classList.toggle('active', x === b));
   document.body.classList.toggle('nfl', b.dataset.sport === 'nfl');
