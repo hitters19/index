@@ -262,7 +262,7 @@ function renderScorers(){
   $('tdBody').innerHTML = `<table><thead><tr><th>Player</th><th>Chance</th><th>Fair price</th><th>DraftKings odds</th><th></th></tr></thead><tbody>${rows.map(({g, r}) => {
     const [name, team, pos, , goal, carries, targets, questionable, , returning] = r, chance = r[col], key = (first ? 'first|' : '') + g.id + '|' + name, v = tdVerdict(chance, saved[key]);
     const work = pos === 'RB' || pos === 'QB' ? `${pct(goal)} of goal-line runs, ${pct(carries)} of carries` : `${pct(targets)} of targets`;
-    return `<tr><td><b>${name}</b>${questionable ? ' <span class="tag">Q</span>' : ''}${returning ? ' <span class="tag">Back from injury</span>' : ''}${r.adjusted ? ' <span class="tag">Adjusted</span>' : ''}<br><span class="muted">${team} ${pos} · ${work}</span><br><button data-out="${g.id}|${name.replace(/"/g, '')}" style="font-size:12px;padding:2px 8px">Mark as out</button></td>
+    return `<tr><td style="white-space:normal;min-width:150px"><b>${name}</b>${questionable ? ' <span class="tag">Q</span>' : ''}${returning ? ' <span class="tag">Back from injury</span>' : ''}${r.adjusted ? ' <span class="tag">Adjusted</span>' : ''}<br><span class="muted">${team} ${pos} · ${work}</span><br><button data-out="${g.id}|${name.replace(/"/g, '')}" style="font-size:12px;padding:2px 8px;white-space:nowrap">Mark as out</button></td>
       <td><b>${pct(chance)}${chance >= 0.7 ? '+' : ''}</b></td><td>${fairOdds(chance)}</td>
       <td><input type="text" data-td="${key.replace(/"/g, '')}" data-chance="${chance}" value="${String(saved[key] || '').replace(/[^0-9+-]/g, '')}" placeholder="${first ? '+800' : '+150'}" style="width:80px"></td>
       <td class="${v.cls}">${v.label}</td></tr>`;
