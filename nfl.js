@@ -207,6 +207,30 @@ const tdOdds = () => { try { return JSON.parse(localStorage.getItem('tdOdds')) |
 const fairOdds = p => p >= 0.5 ? '-' + Math.round(100 * p / (1 - p)) : '+' + Math.round(100 * (1 - p) / p);
 
 const isFirst = () => $('tdType').value === 'first';
+const tdOut = () => { try { return JSON.parse(localStorage.getItem('tdOut')) || []; } catch(e){ return []; } };
+const saveOut = list => { try { localStorage.setItem('tdOut', JSON.stringify(list.slice(-100))); } catch(e){} };
+
+// Drop players marked out and give most of their scoring chances to teammates in the same role (an estimate)
+function withoutOut(g, out){
+  const rate = r => -Math.log(1 - Math.min(r[3], 0.99));
+  const gone = r => out.includes(g.id + '|' + r[0]);
+  const group = r => r[2] === 'RB' ? 'run' : r[2] === 'QB' ? 'qb' : 'pass';
+  const freed = {}, have = {};
+  for (const r of g.scorers){
+    const key = r[1] + group(r);
+    if (gone(r)) freed[key] = (freed[key] || 0) + rate(r);
+    else have[key] = (have[key] || 0) + rate(r);
+  }
+  return g.scorers.filter(r => !gone(r)).map(r => {
+    const key = r[1] + group(r);
+    if (!freed[key]) return r;
+    const factor = Math.min(1 + 0.75 * freed[key] / have[key], 2), row = [...r];    // nobody more than doubles
+    row[3] = Math.min(1 - Math.exp(-rate(r) * factor), 0.7);
+    if (row[8] != null) row[8] = r[8] * rate(row) / rate(r);
+    row.adjusted = true;
+    return row;
+  });
+}
 
 function tdVerdict(chance, text){
   const odds = Number(String(text || '').replace(/[^0-9+-]/g, ''));
@@ -228,19 +252,24 @@ function renderScorers(){
   pick.value = upcoming.some(g => g.id === was) ? was : '';
   if (!upcoming.length){ $('tdBody').innerHTML = '<div class="empty">Touchdown chances will appear after the next NFL data update.</div>'; return; }
   const first = isFirst(), col = first ? 8 : 3;
-  let rows = upcoming.filter(g => !pick.value || g.id === pick.value).flatMap(g => g.scorers.map(r => ({ g, r })))
+  const out = tdOut(), shown = upcoming.filter(g => !pick.value || g.id === pick.value);
+  const marked = shown.flatMap(g => g.scorers.filter(r => out.includes(g.id + '|' + r[0])).map(r => ({ key: g.id + '|' + r[0], name: r[0] })));
+  let rows = shown.flatMap(g => withoutOut(g, out).map(r => ({ g, r })))
     .filter(({r}) => r[col] != null).sort((a, b) => b.r[col] - a.r[col]);
   if (!rows.length){ $('tdBody').innerHTML = '<div class="empty">First touchdown chances will appear after the next NFL data update.</div>'; $('tdNote').textContent = ''; return; }
   if (!pick.value) rows = rows.slice(0, 15);
   const saved = tdOdds(), pct = v => (100 * v).toFixed(0) + '%';
   $('tdBody').innerHTML = `<table><thead><tr><th>Player</th><th>Chance</th><th>Fair price</th><th>DraftKings odds</th><th></th></tr></thead><tbody>${rows.map(({g, r}) => {
-    const [name, team, pos, , goal, carries, targets, questionable] = r, chance = r[col], key = (first ? 'first|' : '') + g.id + '|' + name, v = tdVerdict(chance, saved[key]);
+    const [name, team, pos, , goal, carries, targets, questionable, , returning] = r, chance = r[col], key = (first ? 'first|' : '') + g.id + '|' + name, v = tdVerdict(chance, saved[key]);
     const work = pos === 'RB' || pos === 'QB' ? `${pct(goal)} of goal-line runs, ${pct(carries)} of carries` : `${pct(targets)} of targets`;
-    return `<tr><td><b>${name}</b>${questionable ? ' <span class="tag">Q</span>' : ''}<br><span class="muted">${team} ${pos} · ${work}</span></td>
+    return `<tr><td><b>${name}</b>${questionable ? ' <span class="tag">Q</span>' : ''}${returning ? ' <span class="tag">Back from injury</span>' : ''}${r.adjusted ? ' <span class="tag">Adjusted</span>' : ''}<br><span class="muted">${team} ${pos} · ${work}</span><br><button data-out="${g.id}|${name.replace(/"/g, '')}" style="font-size:12px;padding:2px 8px">Mark as out</button></td>
       <td><b>${pct(chance)}${chance >= 0.7 ? '+' : ''}</b></td><td>${fairOdds(chance)}</td>
       <td><input type="text" data-td="${key.replace(/"/g, '')}" data-chance="${chance}" value="${String(saved[key] || '').replace(/[^0-9+-]/g, '')}" placeholder="${first ? '+800' : '+150'}" style="width:80px"></td>
       <td class="${v.cls}">${v.label}</td></tr>`;
-  }).join('')}</tbody></table>`;
+  }).join('')}</tbody></table>` + (marked.length ? `<p class="help">Marked out (teammates' chances are estimates): ${marked.map(m =>
+    `<button data-back="${m.key.replace(/"/g, '')}" style="font-size:12px;padding:2px 8px">${m.name} ✕ undo</button>`).join(' ')}</p>` : '');
+  document.querySelectorAll('[data-out]').forEach(b => b.onclick = () => { saveOut([...tdOut(), b.dataset.out]); renderScorers(); });
+  document.querySelectorAll('[data-back]').forEach(b => b.onclick = () => { saveOut(tdOut().filter(k => k !== b.dataset.back)); renderScorers(); });
   document.querySelectorAll('[data-td]').forEach(input => input.oninput = () => {
     const all = tdOdds(); all[input.dataset.td] = input.value;
     try { localStorage.setItem('tdOdds', JSON.stringify(all)); } catch(e){}
@@ -253,7 +282,7 @@ function renderScorers(){
     f.buckets.filter(b => b.lo >= 0.05).map(b => `Given ${Math.round(100 * b.lo)}${b.hi < 1 ? '–' + Math.round(100 * b.hi) : '+'}%: scored first ${pct(b.actual)}`).join(' · ') +
     `. Not tested against sportsbook odds. These miss most of the time, so bet very small.` : '') : t ? `Tested on ${t.players.toLocaleString()} player games (${t.seasons.join(', ')}). ` +
     t.buckets.filter(b => b.lo >= 0.2).map(b => `Given ${Math.round(100 * b.lo)}–${Math.round(100 * b.hi)}%: scored ${pct(b.actual)}`).join(' · ') +
-    `. Not tested against sportsbook touchdown odds, so profit is unproven. Q means questionable. Players just back from a long absence may be missing.` : '';
+    `. Not tested against sportsbook touchdown odds, so profit is unproven. Q means questionable. Players back from injured reserve have shakier numbers, and newcomers with no history are missing.` : '';
 }
 
 async function loadNfl(){
