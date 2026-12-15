@@ -12,7 +12,7 @@ BASE = 'https://github.com/nflverse/nflverse-data/releases/download/'
 D = sys.argv[1] + '/' if len(sys.argv) > 1 else None
 
 def src(path):
-    name = path.split('/')[-1].replace('play_by_play_', 'pbp').replace('ftn_charting_', 'ftn').replace('pbp_participation_', 'part').replace('injuries_', 'inj').replace('snap_counts_', 'snap').replace('depth_charts_', 'dc').replace('stats_player_week_', 'ps')
+    name = path.split('/')[-1].replace('play_by_play_', 'pbp').replace('ftn_charting_', 'ftn').replace('pbp_participation_', 'part').replace('injuries_', 'inj').replace('snap_counts_', 'snap').replace('depth_charts_', 'dc').replace('stats_player_week_', 'ps').replace('roster_weekly_', 'rost')
     return D + name if D else BASE + path
 
 cols=['game_id','posteam','defteam','play_type','epa','success','wp','qb_dropback','passer_player_id','rusher_player_id','qb_scramble']

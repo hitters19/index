@@ -101,6 +101,7 @@ def build(src, season, games, upcoming, ruled_out, questionable):
     order = sorted(appearances, key=lambda gid: (info.gameday[gid], gid))
     history = {}       # player -> [(team, counts, team totals, touchdowns)]
     last_seen = {}     # player -> (team, team game number)
+    last_season = {}   # player -> season of their last game
     team_games = {}    # team -> games so far
     allowed = {}       # defense -> [(rushing, WR, TE, RB receiving) touchdowns allowed]
 
@@ -177,6 +178,7 @@ def build(src, season, games, upcoming, ruled_out, questionable):
                 td = row.td if row else 0
                 history.setdefault(pid, []).append((team, counts, totals, td))
                 last_seen[pid] = (team, team_games[team])
+                last_season[pid] = int(info.season[gid])
                 if row and td:
                     if row.car and not row.tgt: conceded[0] += td
                     else: conceded[{'WR': 1, 'TE': 2}.get(positions.get(pid), 3)] += td
@@ -230,6 +232,26 @@ def build(src, season, games, upcoming, ruled_out, questionable):
     except Exception as e:
         print('depth chart unavailable for scorers', e)
         current = {}
+    # weekly rosters: who is on injured reserve, and who has just come back from it
+    status, back = {}, set()
+    try:
+        ro = pd.read_csv(src(f'weekly_rosters/roster_weekly_{season}.csv'), usecols=['gsis_id', 'team', 'week', 'status'],
+                         low_memory=False).dropna(subset=['gsis_id']).sort_values('week')
+        latest = ro.drop_duplicates('gsis_id', keep='last')
+        latest = latest[latest.week >= ro.week.max() - 1]
+        status = dict(zip(latest.gsis_id, latest.status))
+        current.update(zip(latest.gsis_id, latest.team))
+        reserve = set(ro[ro.status == 'RES'].gsis_id)
+        hurt = pd.read_csv(src(f'injuries/injuries_{season}.csv'), usecols=['gsis_id', 'report_status'])
+        reserve |= set(hurt[hurt.report_status.isin(['Out', 'Doubtful'])].gsis_id)
+        back = {pid for pid in reserve if status.get(pid) == 'ACT'}
+    except Exception as e:
+        print('rosters unavailable for scorers', e)
+
+    def recent(pid):
+        old, number = last_seen[pid]
+        return team_games.get(old, 0) - number < 3
+
     out = {}
     for game in upcoming:
         row = info.loc[game['id']]
@@ -242,7 +264,8 @@ def build(src, season, games, upcoming, ruled_out, questionable):
             gone = {norm(n) for n in ruled_out.get((season, game['week'], team), set())}
             doubt = {norm(n) for n in questionable.get((season, game['week'], team), set())}
             pids = [pid for pid, (old, number) in last_seen.items()
-                    if current.get(pid, old) == team and team_games.get(old, 0) - number < 3
+                    if current.get(pid, old) == team and status.get(pid) not in ('RES', 'RET', 'CUT')
+                    and (recent(pid) or (pid in back and last_season[pid] >= season - 1 and positions.get(pid) != 'QB'))
                     and norm(names.get(pid, '')) not in gone]
             cands = candidates(pids, team, opp, implied(spread, total, side == 'home'))
             if not cands: continue
@@ -254,12 +277,12 @@ def build(src, season, games, upcoming, ruled_out, questionable):
         for team, doubt, probs, cands in sides:
             firsts_here = both[start:start + len(probs)] if both is not None else [0] * len(probs)
             start += len(probs)
-            ranked = sorted(zip(probs, firsts_here, cands), key=lambda v: -v[0])[:8]
+            ranked = sorted(zip(probs, firsts_here, cands), key=lambda v: -v[0])[:10]
             for prob, first, (pid, s, _) in ranked:
                 name = names.get(pid)
-                if not name or prob < 0.08: continue
+                if not name or prob < 0.05: continue
                 rows.append([name, team, positions.get(pid, ''), round(float(prob), 3), round(float(s['gl']), 2),
                              round(float(s['car']), 2), round(float(s['tgt']), 2), int(norm(name) in doubt),
-                             round(float(first), 3)])
+                             round(float(first), 3), int(not recent(pid))])
         out[game['id']] = sorted(rows, key=lambda v: -v[3])
     return out, backtest
