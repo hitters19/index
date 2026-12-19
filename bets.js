@@ -30,6 +30,10 @@ function cbbBets(){
     if (!event) continue;
     const d = fourAdjust(p.home, p.away, g.neutral);
     for (const play of bestPlays(p, event)){
+      // Past results: college totals lost money, and spread picks with under a 3-point edge were a coin flip
+      if (play.market === 'total') continue;
+      const edge = play.side === 'home' ? p.margin + play.line : -p.margin + play.line;
+      if (edge < 3) continue;
       const notes = flags(p, play);
       // does the four-factor version still favor this side at this line?
       let second = null;
@@ -117,7 +121,7 @@ function renderBets(){
 document.head.insertAdjacentHTML('beforeend', '<style>body.bets main>.tabs:not(#sports),body.bets main>section{display:none!important}#bets{display:none}body.bets #bets{display:block}#bets .card{margin-bottom:14px}</style>');
 $('sports').insertAdjacentHTML('afterbegin', '<button class="tab" data-sport="bets">⭐ Best Bets</button>');
 document.querySelector('main').insertAdjacentHTML('beforeend', `<div id="bets">
-  <div class="card"><h2>Best bets</h2><p class="help">The highest estimated value across college basketball and NFL. These are the model's top-rated plays, not proven winners. Check injuries and the live price first.</p>
+  <div class="card"><h2>Best bets</h2><p class="help">The highest estimated value across college basketball and NFL. College shows only spread picks with a 3+ point edge, because totals and smaller edges haven't beaten the books so far. These are the model's top-rated plays, not proven winners. Check injuries and the live price first.</p>
   <div class="tablewrap" id="betsBody"><div class="empty">Loading…</div></div><p class="help" id="betsCount"></p></div>
   <div class="card"><h2>Off-market lines</h2><p class="help">One book's number is better than the middle of the three. Odds may be up to 4 hours old, so it may be gone.</p><div class="tablewrap" id="offBody"></div></div></div>`);
 document.querySelectorAll('[data-sport]').forEach(b => b.onclick = async () => {
